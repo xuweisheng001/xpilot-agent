@@ -1,0 +1,11 @@
+// 保修判定：全部输入来自查库，表达式里不存在"用户说买了多久"。
+// 部件分级（12/6/3 个月/无保修）由 warranty_days 矩阵提供，不在表达式里硬编码。
+channel in [
+  "authorized_dtc",
+  "authorized_amazon",
+  "authorized_walmart",
+  "authorized_ebay",
+  "authorized_retail"
+]
+&& !(consumable || accessory)
+&& now_ts < receive_ts + warranty_days[model][category] * 86400

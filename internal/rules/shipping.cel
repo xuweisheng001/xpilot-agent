@@ -1,0 +1,9 @@
+// 运费责任矩阵（业务背景 4.5.2）。返回 "寄修责任:寄回责任"。
+// 顺序很重要：Care 优先于保内，中国购买带出国是特例。
+care_bound
+  ? "xtool:xtool"
+  : (has_quality_issue
+      ? (purchased_in_china_and_exported
+          ? "customer:xtool"
+          : (in_warranty ? "xtool:xtool" : "customer:customer"))
+      : "customer:customer")
