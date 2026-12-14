@@ -27,6 +27,7 @@ import (
 	"xtool/agent-mvp/internal/activity"
 	"xtool/agent-mvp/internal/agent"
 	"xtool/agent-mvp/internal/llm"
+	"xtool/agent-mvp/internal/memory"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/rules"
 	"xtool/agent-mvp/internal/skill"
@@ -65,6 +66,7 @@ type result struct {
 
 func main() {
 	mock := flag.Bool("mock", false, "用离线桩跑评测链路（不调用外部模型）")
+	recall := flag.Bool("recall", true, "是否启用情景记忆召回（用于 A/B 对比）")
 	file := flag.String("cases", filepath.Join("testdata", "diagnosis_cases.jsonl"), "评测集路径")
 	flag.Parse()
 
@@ -108,9 +110,29 @@ func main() {
 		fmt.Println("      注意：桩只按机型返回固定结论，下面的准确率仅用于验证评测链路，不代表模型能力")
 	}
 
+	// 情景记忆：用内置历史案例建索引。
+	// 注意评测集与记忆库是两批不同的描述——否则召回等于开卷考试。
+	seed := memory.SeedCases()
+	for _, c := range seed {
+		if err := st.SaveCaseMemory(store.CaseMemory{
+			CaseNo: c.CaseNo, SN: c.SN, Model: c.Model, FaultCode: c.FaultCode,
+			Description: c.Description, Resolution: c.Resolution, CreatedTS: c.CreatedAt.Unix(),
+		}); err != nil {
+			check(err)
+		}
+	}
+	var embedder memory.Embedder
+	if e := llm.NewEmbedderFromEnv(); e != nil {
+		embedder = e
+	}
+	memIdx := memory.NewIndex(seed, embedder)
+	fmt.Printf("情景记忆: %d 条历史案例，召回=%v，检索=%s\n", memIdx.Size(), *recall,
+		map[bool]string{true: "向量", false: "关键词"}[embedder != nil])
+
 	activity.Init(activity.Deps{
 		Store: st, Rules: engine, Skills: skills, LLM: completer, Log: log,
 		MockMode: useMock, ContextBudget: ctxBudget,
+		Memory: memIdx, RecallEnabled: *recall,
 	})
 
 	cases, err := loadCases(*file)

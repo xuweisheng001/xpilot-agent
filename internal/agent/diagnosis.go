@@ -12,7 +12,7 @@ import (
 //
 // 技能是**工单级**的（按故障码/机型匹配），所以放在 user 段而不是 system 段：
 // system 段必须逐字节稳定，才能命中 provider 侧的 prompt 缓存。
-func BuildDiagnosisPrompt(s model.Snapshot, skillBlock string) string {
+func BuildDiagnosisPrompt(s model.Snapshot, skillBlock, memoryBlock string) string {
 	var b strings.Builder
 	b.WriteString("工单快照：\n")
 	fmt.Fprintf(&b, "- case_no: %s\n", s.CaseNo)
@@ -25,6 +25,9 @@ func BuildDiagnosisPrompt(s model.Snapshot, skillBlock string) string {
 	}
 	if skillBlock != "" {
 		b.WriteString("\n" + skillBlock + "\n")
+	}
+	if memoryBlock != "" {
+		b.WriteString("\n" + memoryBlock + "\n")
 	}
 	b.WriteString("\n请先调用 device.logs 读取该设备的遥测，再给出诊断结论。")
 	return b.String()

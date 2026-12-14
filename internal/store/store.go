@@ -70,6 +70,15 @@ CREATE TABLE IF NOT EXISTS parts (
   consumable INTEGER NOT NULL DEFAULT 0,
   accessory  INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS case_memory (
+  case_no     TEXT PRIMARY KEY,
+  sn          TEXT NOT NULL,
+  model       TEXT NOT NULL,
+  fault_code  TEXT NOT NULL,
+  description TEXT NOT NULL,
+  resolution  TEXT,
+  created_ts  INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS stock (
   sku        TEXT NOT NULL,
   store_id   TEXT NOT NULL,
@@ -205,6 +214,58 @@ func (s *Store) seed() error {
 		}
 	}
 	return nil
+}
+
+// CaseMemory 是一条沉淀下来的历史工单（情景记忆）。
+type CaseMemory struct {
+	CaseNo      string
+	SN          string
+	Model       string
+	FaultCode   string
+	Description string
+	Resolution  string
+	CreatedTS   int64
+}
+
+// SaveCaseMemory 把结案的工单写入情景记忆。重复 case_no 会覆盖。
+func (s *Store) SaveCaseMemory(c CaseMemory) error {
+	if c.CreatedTS == 0 {
+		c.CreatedTS = time.Now().Unix()
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO case_memory(case_no,sn,model,fault_code,description,resolution,created_ts)
+		 VALUES(?,?,?,?,?,?,?)
+		 ON CONFLICT(case_no) DO UPDATE SET
+		   fault_code=excluded.fault_code, description=excluded.description,
+		   resolution=excluded.resolution`,
+		c.CaseNo, c.SN, c.Model, c.FaultCode, c.Description, c.Resolution, c.CreatedTS,
+	)
+	return err
+}
+
+// ListCaseMemory 取出情景记忆（按时间倒序）。
+func (s *Store) ListCaseMemory(limit int) ([]CaseMemory, error) {
+	if limit <= 0 {
+		limit = 500
+	}
+	rows, err := s.db.Query(
+		`SELECT case_no,sn,model,fault_code,description,COALESCE(resolution,''),created_ts
+		 FROM case_memory ORDER BY created_ts DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []CaseMemory
+	for rows.Next() {
+		var c CaseMemory
+		if err := rows.Scan(&c.CaseNo, &c.SN, &c.Model, &c.FaultCode,
+			&c.Description, &c.Resolution, &c.CreatedTS); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
 }
 
 // Device 读取设备档案。

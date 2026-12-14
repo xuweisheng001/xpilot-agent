@@ -49,7 +49,7 @@ func main() {
 
 	msgs := []llm.Message{
 		{Role: llm.RoleSystem, Content: agent.DiagnosisSystemPrompt},
-		{Role: llm.RoleUser, Content: agent.BuildDiagnosisPrompt(snap, sk.Render())},
+		{Role: llm.RoleUser, Content: agent.BuildDiagnosisPrompt(snap, sk.Render(), "")},
 	}
 	tools := []llm.ToolDef{{
 		Name:        "device.logs",

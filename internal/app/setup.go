@@ -5,9 +5,11 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"time"
 
 	"xtool/agent-mvp/internal/activity"
 	"xtool/agent-mvp/internal/llm"
+	"xtool/agent-mvp/internal/memory"
 	"xtool/agent-mvp/internal/rules"
 	"xtool/agent-mvp/internal/skill"
 	"xtool/agent-mvp/internal/store"
@@ -57,6 +59,15 @@ func Setup(log *slog.Logger, dbPath string) (*Env, error) {
 		log.Warn("model gateway: 离线桩（未配置 LLM_BASE_URL/LLM_MODEL，或 LLM_MOCK=1）")
 	}
 
+	// 情景记忆：表为空时用内置历史案例播种，然后建内存索引。
+	mem, err := buildMemory(st, log)
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+
+	recall := os.Getenv("RECALL") != "off"
+
 	ctxBudget := 0
 	if v := os.Getenv("CTX_BUDGET"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -70,10 +81,63 @@ func Setup(log *slog.Logger, dbPath string) (*Env, error) {
 		Rules:         engine,
 		Skills:        skills,
 		ContextBudget: ctxBudget,
+		Memory:        mem,
+		RecallEnabled: recall,
 		LLM:           completer,
 		Log:           log,
 		MockMode:      mock,
 	})
 
+	if !recall {
+		log.Info("memory recall disabled (RECALL=off)")
+	}
 	return &Env{Store: st, Rules: engine, Log: log, Mock: mock, Close: func() { _ = st.Close() }}, nil
+}
+
+// buildMemory 装配情景记忆索引。
+//
+// 冷启动（表为空）时用内置历史案例播种——没有播种的话第一次检索永远是空的，
+// "长期记忆"看起来就像没实现。
+func buildMemory(st *store.Store, log *slog.Logger) (*memory.Index, error) {
+	rows, err := st.ListCaseMemory(1000)
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
+		for _, c := range memory.SeedCases() {
+			if err := st.SaveCaseMemory(store.CaseMemory{
+				CaseNo: c.CaseNo, SN: c.SN, Model: c.Model,
+				FaultCode: c.FaultCode, Description: c.Description, Resolution: c.Resolution,
+				CreatedTS: c.CreatedAt.Unix(),
+			}); err != nil {
+				return nil, err
+			}
+		}
+		rows, err = st.ListCaseMemory(1000)
+		if err != nil {
+			return nil, err
+		}
+		log.Info("case memory seeded", "count", len(rows))
+	}
+
+	cases := make([]memory.Case, 0, len(rows))
+	for _, r := range rows {
+		cases = append(cases, memory.Case{
+			CaseNo: r.CaseNo, SN: r.SN, Model: r.Model,
+			FaultCode: r.FaultCode, Description: r.Description,
+			Resolution: r.Resolution, CreatedAt: time.Unix(r.CreatedTS, 0),
+		})
+	}
+
+	var embedder memory.Embedder
+	if e := llm.NewEmbedderFromEnv(); e != nil {
+		embedder = e
+		log.Info("memory embedder: remote", "model", e.Model)
+	} else {
+		log.Warn("memory embedder: 未配置，退化为关键词检索")
+	}
+
+	idx := memory.NewIndex(cases, embedder)
+	log.Info("case memory loaded", "cases", idx.Size())
+	return idx, nil
 }

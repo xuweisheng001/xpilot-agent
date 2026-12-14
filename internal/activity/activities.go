@@ -17,6 +17,7 @@ import (
 
 	"xtool/agent-mvp/internal/agent"
 	"xtool/agent-mvp/internal/llm"
+	"xtool/agent-mvp/internal/memory"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/rules"
 	"xtool/agent-mvp/internal/skill"
@@ -34,6 +35,9 @@ type Deps struct {
 	MockMode bool
 	// ContextBudget 是单次模型请求的上下文预算（token），0 表示用默认值。
 	ContextBudget int
+	// Memory 是情景记忆索引；为 nil 或 RecallEnabled=false 时不注入参考案例。
+	Memory        *memory.Index
+	RecallEnabled bool
 }
 
 var d Deps
@@ -86,7 +90,34 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 			break
 		}
 	}
-	prompt := agent.BuildDiagnosisPrompt(s, sk.Render())
+	// 情景记忆：召回相似历史工单作为参考。失败不影响诊断（记忆是增强不是依赖）。
+	memoryBlock := ""
+	if d.Memory != nil && d.RecallEnabled && d.Memory.Size() > 0 {
+		code := ""
+		if len(s.FaultCodeCandidates) > 0 {
+			code = s.FaultCodeCandidates[0]
+		}
+		hits, err := d.Memory.Search(ctx, memory.Query{
+			Model: dev.Model, FaultCode: code, Description: s.Description,
+		}, 3)
+		if err != nil {
+			logWarn("memory_recall_failed", "case", s.CaseNo, "err", err.Error())
+		}
+		// 低于阈值的召回不注入——宁可没有参考，也不要塞噪声
+		kept := hits[:0]
+		for _, h := range hits {
+			if h.Score >= 0.35 {
+				kept = append(kept, h)
+			}
+		}
+		if len(kept) > 0 {
+			memoryBlock = memory.Render(kept)
+			logInfo("memory_recall", "case", s.CaseNo, "hits", len(kept),
+				"top", fmt.Sprintf("%.2f", kept[0].Score))
+		}
+	}
+
+	prompt := agent.BuildDiagnosisPrompt(s, sk.Render(), memoryBlock)
 
 	// 三次采样并发跑。串行时 3×(2 轮模型调用) 轻松超过 30s 的 Activity 超时；
 	// 采样之间彼此独立，并发是安全的。注意每个采样用独立的网关实例，
@@ -421,10 +452,33 @@ func CreateApprovalTask(_ context.Context, task ApprovalTask) error {
 	return nil
 }
 
-// Settle 结算归档。
+// Settle 结算归档，并把结案工单沉淀成情景记忆。
+//
+// 只写"已结案且有诊断结论"的工单：把未完成的工单写进记忆，等于让下一单
+// 参考一个没有结论的案例。
 func Settle(_ context.Context, s model.Snapshot, q model.Quote) error {
 	logInfo("settled", "case", s.CaseNo, "total", q.Total)
-	return nil
+
+	if d.Store == nil || s.Diagnosis == nil || s.Diagnosis.FaultCode == "" || s.Diagnosis.Degraded {
+		return nil
+	}
+
+	resolution := s.Diagnosis.FaultCode
+	if len(s.Diagnosis.RequiredBOM) > 0 {
+		parts := make([]string, 0, len(s.Diagnosis.RequiredBOM))
+		for _, p := range s.Diagnosis.RequiredBOM {
+			parts = append(parts, p.Name)
+		}
+		resolution += "，更换 " + strings.Join(parts, " / ")
+	}
+	return d.Store.SaveCaseMemory(store.CaseMemory{
+		CaseNo:      s.CaseNo,
+		SN:          s.SN,
+		Model:       s.Model,
+		FaultCode:   s.Diagnosis.FaultCode,
+		Description: s.Description,
+		Resolution:  resolution,
+	})
 }
 
 func partFlags(s model.Snapshot) (consumable, accessory bool) {
