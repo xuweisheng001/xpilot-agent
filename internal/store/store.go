@@ -1,0 +1,303 @@
+// Package store 是 MVP 的"记录系统"替身：用 SQLite 承载设备档案、保修矩阵、
+// 备件主数据与库存。真实系统里这些来自 ERP，接口形状保持一致，替换实现即可。
+package store
+
+import (
+	"database/sql"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	_ "modernc.org/sqlite"
+
+	"xtool/agent-mvp/internal/model"
+	"xtool/agent-mvp/internal/tools"
+)
+
+// Device 是设备档案。S/N 是全局唯一关联键。
+type Device struct {
+	SN              string    `json:"sn"`
+	Model           string    `json:"model"`
+	PurchaseChannel string    `json:"purchase_channel"`
+	ReceiveTS       int64     `json:"receive_ts"`
+	CareBound       bool      `json:"care_bound"`
+	Firmware        string    `json:"firmware"`
+	PowerCurve      []float64 `json:"power_curve"`
+	ErrorCodes      []string  `json:"error_codes"`
+	ExhaustOK       bool      `json:"exhaust_ok"`
+	WaterTempC      float64   `json:"water_temp_c"`
+}
+
+// Part 是备件主数据。
+type Part struct {
+	SKU        string  `json:"sku"`
+	Name       string  `json:"name"`
+	Category   string  `json:"category"`
+	UnitPrice  float64 `json:"unit_price"`
+	Consumable bool    `json:"consumable"`
+	Accessory  bool    `json:"accessory"`
+}
+
+// Store 封装 SQLite。
+type Store struct {
+	db *sql.DB
+}
+
+const schema = `
+CREATE TABLE IF NOT EXISTS devices (
+  sn               TEXT PRIMARY KEY,
+  model            TEXT NOT NULL,
+  purchase_channel TEXT NOT NULL,
+  receive_ts       INTEGER NOT NULL,
+  care_bound       INTEGER NOT NULL DEFAULT 0,
+  firmware         TEXT,
+  power_curve      TEXT,
+  error_codes      TEXT,
+  exhaust_ok       INTEGER,
+  water_temp_c     REAL
+);
+CREATE TABLE IF NOT EXISTS warranty_days (
+  model    TEXT NOT NULL,
+  category TEXT NOT NULL,
+  days     INTEGER NOT NULL,
+  PRIMARY KEY (model, category)
+);
+CREATE TABLE IF NOT EXISTS parts (
+  sku        TEXT PRIMARY KEY,
+  name       TEXT,
+  category   TEXT NOT NULL,
+  unit_price REAL NOT NULL,
+  consumable INTEGER NOT NULL DEFAULT 0,
+  accessory  INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS stock (
+  sku        TEXT NOT NULL,
+  store_id   TEXT NOT NULL,
+  qty        INTEGER NOT NULL,
+  in_transit INTEGER NOT NULL DEFAULT 0,
+  eta        TEXT,
+  PRIMARY KEY (sku, store_id)
+);
+`
+
+// Open 打开数据库并建表、灌种子数据。
+func Open(path string) (*Store, error) {
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := db.Exec(schema); err != nil {
+		db.Close()
+		return nil, fmt.Errorf("建表: %w", err)
+	}
+	s := &Store{db: db}
+	if err := s.seed(); err != nil {
+		db.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Close 关闭连接。
+func (s *Store) Close() error { return s.db.Close() }
+
+func (s *Store) seed() error {
+	var n int
+	if err := s.db.QueryRow(`SELECT COUNT(*) FROM devices`).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return nil
+	}
+
+	now := time.Now().Unix()
+	days := func(d int) int64 { return now - int64(d)*86400 }
+
+	devices := []Device{
+		{
+			SN: "SN-M1-0001", Model: "M1", PurchaseChannel: "authorized_dtc",
+			ReceiveTS: days(100), CareBound: false, Firmware: "v1.8.2",
+			PowerCurve: []float64{0, 0, 0, 0}, ErrorCodes: []string{"E-LASER-01"},
+			ExhaustOK: true, WaterTempC: 24.1,
+		},
+		{
+			SN: "SN-P2-0002", Model: "P2", PurchaseChannel: "authorized_amazon",
+			ReceiveTS: days(200), CareBound: true, Firmware: "v2.1.0",
+			PowerCurve: []float64{0.2, 0.1, 0.0}, ErrorCodes: []string{"E-LASER-03"},
+			ExhaustOK: true, WaterTempC: 41.8,
+		},
+		{
+			// 光路正常但镜片脏：用于覆盖 MIRROR_DIRTY
+			SN: "SN-M1-0004", Model: "M1", PurchaseChannel: "authorized_retail",
+			ReceiveTS: days(160), CareBound: false, Firmware: "v1.9.0",
+			PowerCurve: []float64{0.85, 0.9, 0.88}, ErrorCodes: []string{},
+			ExhaustOK: true, WaterTempC: 23.0,
+		},
+		{
+			// 运动轴报错：用于覆盖 AXIS_STUCK
+			SN: "SN-P2-0005", Model: "P2", PurchaseChannel: "authorized_dtc",
+			ReceiveTS: days(40), CareBound: true, Firmware: "v2.1.2",
+			PowerCurve: []float64{0.9, 0.0, 0.9}, ErrorCodes: []string{"E-AXIS-02"},
+			ExhaustOK: true, WaterTempC: 25.0,
+		},
+		{
+			SN: "SN-F2-0003", Model: "F2", PurchaseChannel: "non_authorized_resale",
+			ReceiveTS: days(30), CareBound: false, Firmware: "v0.9.1",
+			PowerCurve: []float64{0.9, 0.85, 0.88}, ErrorCodes: []string{},
+			ExhaustOK: false, WaterTempC: 22.0,
+		},
+	}
+	for _, d := range devices {
+		pc, _ := json.Marshal(d.PowerCurve)
+		ec, _ := json.Marshal(d.ErrorCodes)
+		if _, err := s.db.Exec(
+			`INSERT INTO devices(sn,model,purchase_channel,receive_ts,care_bound,firmware,power_curve,error_codes,exhaust_ok,water_temp_c)
+			 VALUES(?,?,?,?,?,?,?,?,?,?)`,
+			d.SN, d.Model, d.PurchaseChannel, d.ReceiveTS, boolInt(d.CareBound), d.Firmware,
+			string(pc), string(ec), boolInt(d.ExhaustOK), d.WaterTempC,
+		); err != nil {
+			return err
+		}
+	}
+
+	// 保修矩阵：按部件分级（业务背景 1.2 / 4.5.1）
+	matrix := []struct {
+		model, category string
+		days            int
+	}{
+		{"M1", "main", 365}, {"M1", "laser_tube", 180}, {"M1", "mirror", 90},
+		{"P2", "main", 365}, {"P2", "laser_tube", 180}, {"P2", "mirror", 90},
+		{"F2", "main", 365}, {"F2", "laser_tube", 180}, {"F2", "mirror", 90},
+	}
+	for _, m := range matrix {
+		if _, err := s.db.Exec(`INSERT INTO warranty_days(model,category,days) VALUES(?,?,?)`,
+			m.model, m.category, m.days); err != nil {
+			return err
+		}
+	}
+
+	// 备件主数据来自 model.KnownParts，与诊断 prompt 的"已知备件"清单同源
+	for _, p := range model.KnownParts {
+		if _, err := s.db.Exec(
+			`INSERT INTO parts(sku,name,category,unit_price,consumable,accessory) VALUES(?,?,?,?,?,?)`,
+			p.SKU, p.Name, p.Category, p.UnitPrice, boolInt(p.Consumable), boolInt(p.Accessory),
+		); err != nil {
+			return err
+		}
+	}
+
+	stockRows := []struct {
+		sku, storeID, eta string
+		qty, inTransit    int
+	}{
+		{"LASER_TUBE_M1", "CN-SZ", "", 8, 0},
+		{"LASER_TUBE_M1", "DE-FRA", "+3w", 0, 5},
+		{"MIRROR_KIT", "DE-FRA", "", 40, 0},
+		{"PSU_500W", "US-LAX", "", 12, 0},
+		{"EXHAUST_FAN", "DE-FRA", "", 3, 0},
+	}
+	for _, st := range stockRows {
+		if _, err := s.db.Exec(
+			`INSERT INTO stock(sku,store_id,qty,in_transit,eta) VALUES(?,?,?,?,?)`,
+			st.sku, st.storeID, st.qty, st.inTransit, st.eta,
+		); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Device 读取设备档案。
+func (s *Store) Device(sn string) (Device, error) {
+	var d Device
+	var care, exhaust int
+	var pc, ec string
+	err := s.db.QueryRow(
+		`SELECT sn,model,purchase_channel,receive_ts,care_bound,firmware,power_curve,error_codes,exhaust_ok,water_temp_c
+		 FROM devices WHERE sn=?`, sn,
+	).Scan(&d.SN, &d.Model, &d.PurchaseChannel, &d.ReceiveTS, &care, &d.Firmware, &pc, &ec, &exhaust, &d.WaterTempC)
+	if err != nil {
+		return Device{}, fmt.Errorf("设备 %s 不存在: %w", sn, err)
+	}
+	d.CareBound = care == 1
+	d.ExhaustOK = exhaust == 1
+	_ = json.Unmarshal([]byte(pc), &d.PowerCurve)
+	_ = json.Unmarshal([]byte(ec), &d.ErrorCodes)
+	return d, nil
+}
+
+// DeviceLogs 实现 tools.Backend。
+func (s *Store) DeviceLogs(sn string) (tools.DeviceLog, error) {
+	d, err := s.Device(sn)
+	if err != nil {
+		return tools.DeviceLog{}, err
+	}
+	return tools.DeviceLog{
+		SN:         d.SN,
+		Firmware:   d.Firmware,
+		PowerCurve: d.PowerCurve,
+		ErrorCodes: d.ErrorCodes,
+		ExhaustOK:  d.ExhaustOK,
+		WaterTempC: d.WaterTempC,
+	}, nil
+}
+
+// Stock 实现 tools.Backend。
+func (s *Store) Stock(sku string) ([]tools.StockInfo, error) {
+	rows, err := s.db.Query(`SELECT sku,store_id,qty,in_transit,COALESCE(eta,'') FROM stock WHERE sku=?`, sku)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []tools.StockInfo
+	for rows.Next() {
+		var si tools.StockInfo
+		if err := rows.Scan(&si.SKU, &si.StoreID, &si.Qty, &si.InTransit, &si.ETA); err != nil {
+			return nil, err
+		}
+		out = append(out, si)
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("SKU %s 不在库存主数据", sku)
+	}
+	return out, rows.Err()
+}
+
+// WarrantyDays 查询某机型某部件类别的保修天数。
+func (s *Store) WarrantyDays(model, category string) (int, bool, error) {
+	var days int
+	err := s.db.QueryRow(`SELECT days FROM warranty_days WHERE model=? AND category=?`, model, category).Scan(&days)
+	if err == sql.ErrNoRows {
+		return 0, false, nil
+	}
+	if err != nil {
+		return 0, false, err
+	}
+	return days, true, nil
+}
+
+// Part 查询备件主数据。返回 false 表示 BOM 里没有这个 SKU——
+// 这是"不得推测 BOM 外备件"的物理依据。
+func (s *Store) Part(sku string) (Part, bool, error) {
+	var p Part
+	var cons, acc int
+	err := s.db.QueryRow(`SELECT sku,name,category,unit_price,consumable,accessory FROM parts WHERE sku=?`, sku).
+		Scan(&p.SKU, &p.Name, &p.Category, &p.UnitPrice, &cons, &acc)
+	if err == sql.ErrNoRows {
+		return Part{}, false, nil
+	}
+	if err != nil {
+		return Part{}, false, err
+	}
+	p.Consumable = cons == 1
+	p.Accessory = acc == 1
+	return p, true, nil
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
