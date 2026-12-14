@@ -1,0 +1,453 @@
+// Package activity 是编排层调用的能力层。所有 Agent 与规则引擎都挂在这里。
+//
+// 约定：每个 Activity 都必须能在"模型不可用"的情况下返回一个可用结果（降级），
+// 因为 C8 要求 Agent 挂掉不能阻断工单流程。
+package activity
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"strings"
+	"sync"
+	"time"
+
+	"xtool/agent-mvp/internal/agent"
+	"xtool/agent-mvp/internal/llm"
+	"xtool/agent-mvp/internal/model"
+	"xtool/agent-mvp/internal/rules"
+	"xtool/agent-mvp/internal/store"
+	"xtool/agent-mvp/internal/tools"
+)
+
+// Deps 是能力层的依赖。由 worker 启动时注入。
+type Deps struct {
+	Store    *store.Store
+	Rules    *rules.Engine
+	LLM      llm.Completer // 为 nil 时自动走离线桩
+	Log      *slog.Logger
+	MockMode bool
+}
+
+var d Deps
+
+// Init 注入依赖。
+func Init(deps Deps) { d = deps }
+
+// ApprovalTask 是橙/红级操作的人工审批单。
+type ApprovalTask struct {
+	CaseNo    string
+	Action    string
+	Risk      model.RiskLevel
+	Rationale string
+	Payload   json.RawMessage
+}
+
+// Intake 受理：S/N 识别 + 故障码候选 + 是否需要诊断。
+func Intake(_ context.Context, in model.Input) (model.IntakeResult, error) {
+	dev, err := d.Store.Device(in.SN)
+	if err != nil {
+		// S/N 不认识也要建单，标记待核，而不是把用户挡在门外
+		logWarn("intake_sn_unknown", "sn", in.SN, "err", err)
+		return model.IntakeResult{
+			SN: in.SN, Locale: in.Locale,
+			FaultCodeCandidates: candidatesFromText(in.Description),
+			NeedDiagnosis:       true,
+		}, nil
+	}
+	return model.IntakeResult{
+		SN:                  dev.SN,
+		Model:               dev.Model,
+		Locale:              in.Locale,
+		FaultCodeCandidates: candidatesFromText(in.Description),
+		NeedDiagnosis:       true,
+	}, nil
+}
+
+// Diagnose 诊断：有界 ReAct 循环 + 置信度三因子合成 + BOM 主数据校验。
+func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, error) {
+	dev, err := d.Store.Device(s.SN)
+	if err != nil {
+		return model.DiagnosisResult{CaseNo: s.CaseNo, Degraded: true, NeedsHuman: true}, nil
+	}
+
+	prompt := agent.BuildDiagnosisPrompt(s)
+
+	// 三次采样并发跑。串行时 3×(2 轮模型调用) 轻松超过 30s 的 Activity 超时；
+	// 采样之间彼此独立，并发是安全的。注意每个采样用独立的网关实例，
+	// 避免幂等结果缓存在并发下互相串。
+	const sampleN = 3
+	type sampleOut struct {
+		diag     model.DiagnosisResult
+		raw      []byte
+		degraded bool
+		reason   string
+		err      error
+		usage    model.TokenUsage
+	}
+	outs := make([]sampleOut, sampleN)
+
+	var wg sync.WaitGroup
+	for i := 0; i < sampleN; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+
+			gw := tools.NewGateway("diagnosis-agent", []tools.Tool{
+				tools.DeviceLogsTool(d.Store),
+				tools.PartStockTool(d.Store),
+			}, d.Log)
+
+			completer := d.LLM
+			if completer == nil || d.MockMode {
+				completer = mockCompleter(dev)
+			}
+
+			runner := &agent.Runner{
+				Completer:    completer,
+				Gateway:      gw,
+				Spec:         agent.DefaultSpec("diagnosis"),
+				SystemPrompt: agent.DiagnosisSystemPrompt,
+				OutputSchema: agent.DiagnosisSchema,
+				Log:          d.Log,
+			}
+
+			out, err := runner.Run(ctx, prompt)
+			if err != nil {
+				outs[i] = sampleOut{err: err}
+				return
+			}
+			if out.Degraded {
+				outs[i] = sampleOut{degraded: true, reason: out.Reason}
+				return
+			}
+			diag, err := agent.ParseDiagnosis(s, out.Structured)
+			if err != nil {
+				outs[i] = sampleOut{degraded: true, reason: "parse_failed"}
+				return
+			}
+			outs[i] = sampleOut{
+				diag: diag, raw: out.Structured,
+				usage: model.TokenUsage{
+					PromptTokens:     out.Usage.PromptTokens,
+					CompletionTokens: out.Usage.CompletionTokens,
+				},
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	// 汇总：任一样本成功即用；全部失败才判降级
+	var samples []string
+	var lastRaw []byte
+	var usage model.TokenUsage
+	for _, o := range outs {
+		usage.PromptTokens += o.usage.PromptTokens
+		usage.CompletionTokens += o.usage.CompletionTokens
+		if o.degraded || o.err != nil {
+			continue
+		}
+		samples = append(samples, o.diag.FaultCode)
+		lastRaw = o.raw
+	}
+	if len(samples) == 0 {
+		reason := "all_samples_failed"
+		if outs[0].degraded {
+			reason = outs[0].reason
+		}
+		logWarn("diagnose_degraded", "case", s.CaseNo, "reason", reason)
+		return model.DiagnosisResult{CaseNo: s.CaseNo, Degraded: true, NeedsHuman: true, Usage: usage}, nil
+	}
+
+	diag, err := agent.ParseDiagnosis(s, lastRaw)
+	if err != nil {
+		return model.DiagnosisResult{CaseNo: s.CaseNo, Degraded: true, NeedsHuman: true}, nil
+	}
+
+	// BOM 校验：主数据里没有的 SKU 一律丢弃。
+	// 这是"BOM 里没有的备件，Agent 不得推测"的物理实现——不是提示词约束。
+	kept := make([]model.PartRef, 0, len(diag.RequiredBOM))
+	for _, p := range diag.RequiredBOM {
+		master, ok, err := d.Store.Part(p.SKU)
+		if err != nil || !ok {
+			continue
+		}
+		kept = append(kept, model.PartRef{
+			SKU: master.SKU, Name: master.Name, Qty: p.Qty,
+			UnitPrice: master.UnitPrice, Category: master.Category,
+			Consumable: master.Consumable, Accessory: master.Accessory,
+		})
+	}
+	diag.RequiredBOM = kept
+
+	node, known := model.FaultTree[diag.FaultCode]
+	required := node.RequiredChecks
+	requiredEvidence := node.RequiredEvidence
+	if !known {
+		// 故障码不在故障树内：置信度必然低，必须人工
+		logWarn("fault_code_not_in_tree", "code", diag.FaultCode)
+		required = []string{"unknown"}
+		requiredEvidence = 1
+	}
+
+	diag.Parts = agent.ComputeConfidence(
+		diag.CheckedNodes, required, samples, len(diag.Evidence), requiredEvidence, agent.DefaultWeights,
+	)
+	diag.Confidence = diag.Parts.Final
+	diag.NeedsHuman = diag.Confidence < 0.85 || !known
+	diag.Usage = usage
+
+	logInfo("diagnose_done", "case", s.CaseNo, "fault_code", diag.FaultCode,
+		"confidence", fmt.Sprintf("%.3f", diag.Confidence),
+		"rule_hit", fmt.Sprintf("%.2f", diag.Parts.RuleHitRatio),
+		"tokens", usage.Total())
+	return diag, nil
+}
+
+// Precheck 备件预检：查三级库存，返回可行方案与建议锁定的 SKU。
+func Precheck(_ context.Context, s model.Snapshot) (model.PrecheckResult, error) {
+	if s.Diagnosis == nil || len(s.Diagnosis.RequiredBOM) == 0 {
+		return model.PrecheckResult{Unknown: true, ETAs: nil}, nil
+	}
+
+	res := model.PrecheckResult{}
+	var missing []string
+	for _, p := range s.Diagnosis.RequiredBOM {
+		items, err := d.Store.Stock(p.SKU)
+		if err != nil {
+			missing = append(missing, p.SKU)
+			continue
+		}
+		best := items[0]
+		for _, it := range items {
+			if it.Qty > best.Qty {
+				best = it
+			}
+		}
+		if best.Qty >= p.Qty {
+			res.Available = true
+			if res.NearestStore == "" {
+				res.NearestStore = best.StoreID
+				res.DistanceKM = 42
+			}
+			res.Allocated = append(res.Allocated, p.SKU)
+		} else if best.InTransit > 0 {
+			res.ETAs = append(res.ETAs, fmt.Sprintf("%s 在途 %d，ETA %s", best.StoreID, best.InTransit, best.ETA))
+			missing = append(missing, p.SKU)
+		} else {
+			missing = append(missing, p.SKU)
+		}
+	}
+	if len(res.Allocated) == 0 {
+		res.Unknown = true
+	}
+	logInfo("precheck_done", "case", s.CaseNo, "available", res.Available, "missing", strings.Join(missing, ","))
+	return res, nil
+}
+
+// Warranty 保修 + 运费责任判定。纯规则引擎，模型不参与。
+func Warranty(ctx context.Context, s model.Snapshot) (model.WarrantyDecision, error) {
+	dev, err := d.Store.Device(s.SN)
+	if err != nil {
+		return model.WarrantyDecision{CoveredBy: "manual_review", NeedManualReview: true, Reason: "设备不存在"}, nil
+	}
+
+	category := "main"
+	if s.Diagnosis != nil && len(s.Diagnosis.RequiredBOM) > 0 {
+		category = s.Diagnosis.RequiredBOM[0].Category
+	}
+	consumable, accessory := partFlags(s)
+
+	matrix := map[string]map[string]int64{}
+	days, known, err := d.Store.WarrantyDays(dev.Model, category)
+	if err != nil {
+		return model.WarrantyDecision{CoveredBy: "manual_review", NeedManualReview: true, Reason: "保修矩阵查询失败"}, err
+	}
+	if !known {
+		// 矩阵里没有这个组合 -> 必须人工，不允许猜
+		return model.WarrantyDecision{
+			CoveredBy:        "manual_review",
+			NeedManualReview: true,
+			Reason:           fmt.Sprintf("保修矩阵缺少 %s/%s", dev.Model, category),
+		}, nil
+	}
+	matrix[dev.Model] = map[string]int64{category: int64(days)}
+
+	inWarranty, err := d.Rules.EvalBool(ctx, "warranty", map[string]any{
+		"channel":       dev.PurchaseChannel,
+		"model":         dev.Model,
+		"category":      category,
+		"receive_ts":    dev.ReceiveTS,
+		"now_ts":        time.Now().Unix(),
+		"consumable":    consumable,
+		"accessory":     accessory,
+		"warranty_days": matrix,
+	})
+	if err != nil {
+		return model.WarrantyDecision{CoveredBy: "manual_review", NeedManualReview: true, Reason: err.Error()}, nil
+	}
+
+	covered := "none"
+	reason := "保外"
+	switch {
+	case dev.CareBound && !consumable && !accessory:
+		// Care 可以覆盖已过保的部件（含意外损坏），但不含耗材与附件
+		covered = "care"
+		if inWarranty {
+			reason = "xTool Care 覆盖（基础保修仍在期内）"
+		} else {
+			reason = "xTool Care 覆盖（基础保修已过，Care 延保生效）"
+		}
+	case inWarranty:
+		covered, reason = "warranty", fmt.Sprintf("%s 在 %d 天保修期内", category, days)
+	case accessory:
+		reason = "附件类不在保修范围"
+	case consumable:
+		reason = "耗材类不在保修范围"
+	case !strings.HasPrefix(dev.PurchaseChannel, "authorized"):
+		reason = "非授权渠道购买，不在保修范围"
+	}
+
+	ship, err := d.Rules.EvalString(ctx, "shipping", map[string]any{
+		"care_bound":                      dev.CareBound,
+		"has_quality_issue":               true,
+		"in_warranty":                     inWarranty,
+		"purchased_in_china_and_exported": false,
+	})
+	if err != nil {
+		ship = "customer:customer"
+	}
+
+	decision := model.WarrantyDecision{
+		InWarranty:             inWarranty,
+		CoveredBy:              covered,
+		Reason:                 reason,
+		ShippingResponsibility: strings.Split(ship, ":")[0],
+	}
+	logInfo("warranty_done", "case", s.CaseNo, "in_warranty", inWarranty, "covered_by", covered)
+	return decision, nil
+}
+
+// Quote 报价：金额全部由代码计算，模型不参与。
+func Quote(_ context.Context, s model.Snapshot, w model.WarrantyDecision) (model.Quote, error) {
+	q := model.Quote{CaseNo: s.CaseNo, Currency: "USD"}
+
+	if s.Diagnosis != nil {
+		for _, p := range s.Diagnosis.RequiredBOM {
+			unit := p.UnitPrice
+			if w.Covered() {
+				unit = 0 // 保内 / Care 覆盖：备件免费
+			}
+			amount := unit * float64(p.Qty)
+			q.LineItems = append(q.LineItems, model.LineItem{
+				Name: p.Name, Qty: p.Qty, UnitPrice: unit, Amount: amount,
+			})
+			q.Subtotal += amount
+		}
+	}
+	// 上门费 + 工时费（保内 / Care 为 0）
+	if !w.Covered() {
+		q.LineItems = append(q.LineItems,
+			model.LineItem{Name: "上门费", Qty: 1, UnitPrice: 60, Amount: 60},
+			model.LineItem{Name: "工时费(1.5h)", Qty: 1, UnitPrice: 90, Amount: 90},
+		)
+		q.Subtotal += 150
+	}
+	q.Tax = round2(q.Subtotal * 0.19) // 德国 VAT
+	q.Total = round2(q.Subtotal + q.Tax)
+
+	payload, _ := json.Marshal(q.LineItems)
+	sum := sha256.Sum256(payload)
+	q.Hash = hex.EncodeToString(sum[:])[:16]
+
+	logInfo("quote_done", "case", s.CaseNo, "total", q.Total, "currency", q.Currency)
+	return q, nil
+}
+
+// ReleaseAllocation 释放备件锁定（补偿机制，由看门狗定时器触发）。
+func ReleaseAllocation(_ context.Context, caseNo string, skus []string) error {
+	logInfo("allocation_released", "case", caseNo, "skus", strings.Join(skus, ","))
+	return nil
+}
+
+// CreateApprovalTask 创建人工审批单。
+func CreateApprovalTask(_ context.Context, task ApprovalTask) error {
+	logInfo("approval_task_created", "case", task.CaseNo, "action", task.Action, "risk", string(task.Risk))
+	return nil
+}
+
+// Settle 结算归档。
+func Settle(_ context.Context, s model.Snapshot, q model.Quote) error {
+	logInfo("settled", "case", s.CaseNo, "total", q.Total)
+	return nil
+}
+
+func partFlags(s model.Snapshot) (consumable, accessory bool) {
+	if s.Diagnosis == nil || len(s.Diagnosis.RequiredBOM) == 0 {
+		return false, false
+	}
+	p := s.Diagnosis.RequiredBOM[0]
+	return p.Consumable, p.Accessory
+}
+
+func round2(f float64) float64 {
+	return float64(int64(f*100+0.5)) / 100
+}
+
+func logInfo(msg string, kv ...any) {
+	if d.Log != nil {
+		d.Log.Info(msg, kv...)
+	}
+}
+
+func logWarn(msg string, kv ...any) {
+	if d.Log != nil {
+		d.Log.Warn(msg, kv...)
+	}
+}
+
+// candidatesFromText 是受理阶段的故障码粗映射（MVP 用关键词，真实系统走分类器）。
+func candidatesFromText(text string) []string {
+	t := strings.ToLower(text)
+	var out []string
+	switch {
+	case strings.Contains(t, "no output") || strings.Contains(t, "不出光"):
+		out = append(out, "LASER_NO_OUTPUT")
+	case strings.Contains(t, "blurry") || strings.Contains(t, "边缘模糊"):
+		out = append(out, "MIRROR_DIRTY")
+	case strings.Contains(t, "stuck") || strings.Contains(t, "卡顿"):
+		out = append(out, "AXIS_STUCK")
+	case strings.Contains(t, "smoke") || strings.Contains(t, "排烟"):
+		out = append(out, "EXHAUST_FAIL")
+	}
+	return out
+}
+
+// mockCompleter 根据设备构造离线场景。
+// 刻意让不同设备产出不同置信度，以便演示"低置信度必须转人工"这条分支。
+func mockCompleter(dev store.Device) llm.Completer {
+	switch dev.Model {
+	case "P2":
+		return llm.NewMock("device.logs", fmt.Sprintf(`{"sn":%q}`, dev.SN),
+			`{"fault_code":"LASER_NO_OUTPUT","is_hardware":true,"remote_fixable":false,`+
+				`"checked_nodes":["power_supply","laser_tube","mirror","water_flow"],`+
+				`"required_bom":[{"sku":"LASER_TUBE_M1","qty":1}],`+
+				`"evidence":[{"kind":"log","ref":"power_curve"}]}`)
+	case "F2":
+		return llm.NewMock("device.logs", fmt.Sprintf(`{"sn":%q}`, dev.SN),
+			`{"fault_code":"EXHAUST_FAIL","is_hardware":true,"remote_fixable":true,`+
+				`"checked_nodes":["fan","duct","filter"],`+
+				`"required_bom":[{"sku":"EXHAUST_FAN","qty":1}],`+
+				`"evidence":[{"kind":"log","ref":"exhaust_ok=false"}]}`)
+	default:
+		// 只核查了 1/4 个必查节点、没有证据 -> 置信度必然低于阈值
+		return llm.NewMock("device.logs", fmt.Sprintf(`{"sn":%q}`, dev.SN),
+			`{"fault_code":"LASER_NO_OUTPUT","is_hardware":true,"remote_fixable":false,`+
+				`"checked_nodes":["power_supply"],`+
+				`"required_bom":[{"sku":"PSU_500W","qty":1},{"sku":"NOT_IN_BOM","qty":1}],`+
+				`"evidence":[]}`)
+	}
+}
