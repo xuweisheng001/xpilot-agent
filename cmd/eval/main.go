@@ -1,0 +1,252 @@
+// Command eval 跑离线评测：故障码 top-1 准确率、转人工率、延迟、token 成本。
+//
+// 这是"我测量过这个系统"的证据。没有这个数字，设计文档里写的"评测集前置"
+// 就只是口号——面试时被问"准确率多少"会直接暴露。
+//
+// 用法：
+//
+//	go run ./cmd/eval            # 用 .env 里的真实模型
+//	go run ./cmd/eval -mock      # 用离线桩，验证评测链路本身（不花钱）
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sort"
+	"time"
+
+	"xtool/agent-mvp/internal/activity"
+	"xtool/agent-mvp/internal/llm"
+	"xtool/agent-mvp/internal/model"
+	"xtool/agent-mvp/internal/rules"
+	"xtool/agent-mvp/internal/store"
+)
+
+// 各 case 的标注结果。
+type evalCase struct {
+	SN          string `json:"sn"`
+	Description string `json:"description"`
+	Want        string `json:"want"`
+}
+
+// 单价【假设】：主流中高档模型的公开价量级，随供应商浮动。
+// 换成实际 provider 的价目后，成本那一列才有绝对意义。
+const (
+	priceInPerM  = 0.40 // $/百万 输入 token（qwen-plus 量级）
+	priceOutPerM = 1.20 // $/百万 输出 token
+)
+
+type result struct {
+	evalCase
+	got        string
+	confidence float64
+	needsHuman bool
+	degraded   bool
+	latency    time.Duration
+	usage      model.TokenUsage
+	err        error
+}
+
+func main() {
+	mock := flag.Bool("mock", false, "用离线桩跑评测链路（不调用外部模型）")
+	file := flag.String("cases", filepath.Join("testdata", "diagnosis_cases.jsonl"), "评测集路径")
+	flag.Parse()
+
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	tmp, err := os.MkdirTemp("", "xtool-eval")
+	check(err)
+	defer os.RemoveAll(tmp)
+
+	st, err := store.Open(filepath.Join(tmp, "eval.db"))
+	check(err)
+	defer st.Close()
+
+	engine, err := rules.New()
+	check(err)
+
+	var completer llm.Completer
+	useMock := *mock
+	if !useMock {
+		if c := llm.NewClientFromEnv(); c != nil {
+			completer = c
+			fmt.Printf("模型: %s (%s)\n", c.Model, c.BaseURL)
+		} else {
+			useMock = true
+		}
+	}
+	if useMock {
+		fmt.Println("模型: 离线桩（未配置 LLM_* 或指定了 -mock）")
+		fmt.Println("      注意：桩只按机型返回固定结论，下面的准确率仅用于验证评测链路，不代表模型能力")
+	}
+
+	activity.Init(activity.Deps{
+		Store: st, Rules: engine, LLM: completer, Log: log, MockMode: useMock,
+	})
+
+	cases, err := loadCases(*file)
+	check(err)
+	fmt.Printf("评测集: %s（%d 条）\n\n", *file, len(cases))
+
+	ctx := context.Background()
+	results := make([]result, 0, len(cases))
+	for i, c := range cases {
+		dev, err := st.Device(c.SN)
+		if err != nil {
+			check(fmt.Errorf("用例 %d 的设备 %s 不存在: %w", i+1, c.SN, err))
+		}
+		snap := model.Snapshot{
+			CaseNo: fmt.Sprintf("EVAL-%02d", i+1), SN: c.SN, Model: dev.Model,
+			Locale: "en-US", Description: c.Description,
+		}
+
+		start := time.Now()
+		diag, err := activity.Diagnose(ctx, snap)
+		elapsed := time.Since(start)
+
+		r := result{
+			evalCase: c, got: diag.FaultCode, confidence: diag.Confidence,
+			needsHuman: diag.NeedsHuman, degraded: diag.Degraded,
+			latency: elapsed, usage: diag.Usage, err: err,
+		}
+		results = append(results, r)
+		printRow(len(results), r)
+	}
+
+	report(results)
+}
+
+func loadCases(path string) ([]evalCase, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+
+	var out []evalCase
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var c evalCase
+		if err := json.Unmarshal(line, &c); err != nil {
+			return nil, fmt.Errorf("解析 %s: %w", string(line), err)
+		}
+		out = append(out, c)
+	}
+	return out, sc.Err()
+}
+
+func printRow(i int, r result) {
+	mark := "OK  "
+	if r.err != nil {
+		mark = "ERR "
+	} else if r.got != r.Want {
+		mark = "MISS"
+	}
+	fmt.Printf("%s %2d  %-16s → %-16s (期望 %-16s) conf=%.2f %5.1fs %5dtok\n",
+		mark, i, truncate(r.Description, 16), orDash(r.got), r.Want,
+		r.confidence, r.latency.Seconds(), r.usage.Total())
+}
+
+func report(results []result) {
+	var (
+		hit, total, human, degraded int
+		latencies                   []time.Duration
+		inTok, outTok               int
+		perClass                    = map[string][2]int{} // [正确, 总数]
+	)
+	for _, r := range results {
+		total++
+		pc := perClass[r.Want]
+		pc[1]++
+		if r.err == nil && r.got == r.Want {
+			hit++
+			pc[0]++
+		}
+		if r.needsHuman {
+			human++
+		}
+		if r.degraded {
+			degraded++
+		}
+		latencies = append(latencies, r.latency)
+		inTok += r.usage.PromptTokens
+		outTok += r.usage.CompletionTokens
+		perClass[r.Want] = pc
+	}
+
+	sort.Slice(latencies, func(i, j int) bool { return latencies[i] < latencies[j] })
+
+	fmt.Println()
+	fmt.Println("──────────────── 汇总 ────────────────")
+	fmt.Printf("top-1 准确率      : %d/%d = %.1f%%\n", hit, total, pct(hit, total))
+	fmt.Printf("转人工率          : %d/%d = %.1f%%（阈值 0.85）\n", human, total, pct(human, total))
+	fmt.Printf("降级率            : %d/%d = %.1f%%\n", degraded, total, pct(degraded, total))
+	fmt.Printf("延迟              : p50 %.1fs / p95 %.1fs（3 采样并发）\n",
+		pctDur(latencies, 0.50).Seconds(), pctDur(latencies, 0.95).Seconds())
+
+	avgIn, avgOut := inTok/total, outTok/total
+	cost := float64(inTok)/1e6*priceInPerM + float64(outTok)/1e6*priceOutPerM
+	fmt.Printf("token             : 平均 %d in / %d out，合计 %d\n", avgIn, avgOut, inTok+outTok)
+	fmt.Printf("成本              : 单次 $%.5f，全部 %d 次 $%.4f（按 $%.2f/M in、$%.2f/M out 估算）\n",
+		cost/float64(total), total, cost, priceInPerM, priceOutPerM)
+
+	fmt.Println()
+	fmt.Println("分类准确率：")
+	classes := make([]string, 0, len(perClass))
+	for k := range perClass {
+		classes = append(classes, k)
+	}
+	sort.Strings(classes)
+	for _, c := range classes {
+		v := perClass[c]
+		fmt.Printf("  %-16s %d/%d = %.0f%%\n", c, v[0], v[1], pct(v[0], v[1]))
+	}
+}
+
+func pct(a, b int) float64 {
+	if b == 0 {
+		return 0
+	}
+	return float64(a) / float64(b) * 100
+}
+
+func pctDur(ds []time.Duration, p float64) time.Duration {
+	if len(ds) == 0 {
+		return 0
+	}
+	idx := int(float64(len(ds)-1) * p)
+	return ds[idx]
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+func truncate(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n-1]) + "…"
+}
+
+func check(err error) {
+	if err != nil {
+		fmt.Println("fatal:", err)
+		os.Exit(1)
+	}
+}
