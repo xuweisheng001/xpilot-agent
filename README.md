@@ -1,0 +1,317 @@
+# xtool-agent-mvp
+
+xTool 工单售后 Agent 层的**可运行切片**。目的不是做成产品，而是验证三件事真的能跑：
+
+1. **8 节点状态机 + 人工信号挂起/恢复**（Temporal durable execution）
+2. **有界 ReAct 循环 + 结构化输出校验 + 置信度三因子合成**
+3. **确定性规则引擎**（CEL 保修判定 + 运费责任矩阵）
+
+设计文档见上一级目录的 `Agent 技术栈选型与技术设计.md`。
+
+---
+
+## 1. 它证明什么
+
+| 文档里的主张 | 代码里的落点 | 验证方式 |
+|---|---|---|
+| 编排层与 Agent 运行时必须是两个东西 | `internal/workflow` vs `internal/agent` | `workflow_test.go` |
+| 信号回路写错会让工单静默挂死 | `internal/workflow/workorder.go` 先注册通道再 Await | 4 条工作流测试 |
+| 备件锁定要有 TTL 补偿 | Selector 竞争（timer vs 推进信号） | `TestWorkflow_AllocationWatchdogReleases` |
+| 置信度不能取模型自报 | `internal/agent/confidence.go` 三因子 | `confidence_test.go` |
+| 保修/金额只能确定性计算 | `internal/rules/*.cel` | `engine_test.go` |
+| 写闸门必须硬隔离，不能靠提示词 | `internal/tools/gateway.go` 白名单 + 风险分级 | `gateway_test.go` |
+| BOM 外备件不得推测 | `Diagnose` 里按主数据丢弃未知 SKU | 桩数据含 `NOT_IN_BOM` 被丢弃 |
+| **LLM 挂了工单不能停（C8）** | `Diagnose` 返回 `Degraded`，编排层转人工继续 | `degrade_test.go` 注入永远失败的模型 |
+| **Prompt 与 Schema 不漂移** | `internal/agent/schema.go` 由 schema 渲染 prompt | `schema_test.go` 7 条守卫 |
+| **准确率是可测量的** | `cmd/eval` + 16 条标注用例 | 见第 11 节 |
+
+## 2. 目录
+
+```
+cmd/worker      Temporal worker（注册工作流 + Activity）
+cmd/api         建单 / 查询 / 发信号的 HTTP 入口（已实测）
+cmd/demo        端到端剧本，打印可读的流程流水
+cmd/simulate    零依赖剧本（进程内引擎，不需要 Temporal 服务）
+cmd/eval        离线评测：top-1 准确率 / 转人工率 / 延迟 / token 成本
+cmd/probe       模型调试探针：打印原始输出与 schema 校验结果
+internal/
+  workflow      8 节点状态机、信号定义、状态
+  activity      能力层：受理/诊断/预检/保修/报价/补偿
+  agent         有界 ReAct 循环、置信度合成、诊断 prompt 与 schema
+  llm           自研模型网关（OpenAI 兼容）+ 离线桩 + 预算 + schema 校验
+  tools         工具四要素声明 + 网关中间件链 + mock ERP
+  rules         CEL 规则引擎与 .cel 源文件
+  store         SQLite：设备档案 / 保修矩阵 / 备件主数据 / 库存
+  app           进程装配
+```
+
+## 3. 快速开始
+
+**零依赖看效果**（不需要装任何东西）：
+
+```bash
+go run ./cmd/simulate
+```
+
+它用 Temporal 的进程内引擎跑三个场景，打印完整状态流水。跑的是同一份 `WorkOrder` 工作流代码，所以结论对线上同样成立。
+
+**跑真实服务**：
+
+```bash
+# 1) 启动本地 Temporal（单二进制 + SQLite 后端，不需要 docker-compose）
+temporal server start-dev
+
+# 2) 另开终端，启动 worker
+go run ./cmd/worker
+
+# 3) 第三个终端，跑端到端剧本
+go run ./cmd/demo
+```
+
+默认走**离线桩**，不需要任何 API Key。想接真模型：
+
+```bash
+cp .env.example .env
+# 填 LLM_BASE_URL / LLM_API_KEY / LLM_MODEL，然后
+export $(grep -v '^#' .env | xargs)
+go run ./cmd/worker
+```
+
+## 4. HTTP 接口（已实测）
+
+完整链路验证过：建单 → 查询到 `AwaitingReview=true` → 复核 → 推进 → 路径决策 → `node=done`。
+
+```bash
+# 建单
+curl -X POST localhost:8080/workorders \
+  -d '{"sn":"SN-M1-0001","description":"laser no output","locale":"en-US"}'
+
+# 查状态
+curl localhost:8080/workorders/CASE-xxx
+
+# 人工复核
+curl -X POST localhost:8080/workorders/CASE-xxx/signals/human_review \
+  -d '{"approved":true,"reviewer":"supervisor"}'
+
+# 路径决策
+curl -X POST localhost:8080/workorders/CASE-xxx/signals/path_decision \
+  -d '{"path":"repair","reviewer":"supervisor"}'
+```
+
+## 5. 演示数据
+
+| S/N | 机型 | 渠道 | 预期行为 |
+|---|---|---|---|
+| `SN-M1-0001` | M1 | 授权 DTC | 核查 1/4 节点 → 置信度 0.425 → **挂起等人工**；保内，报价 0 |
+| `SN-P2-0002` | P2 | 授权 Amazon | 核查 4/4 + 有证据 → 0.9 → 跳过人工；Care 绑定 |
+| `SN-F2-0003` | F2 | 非授权转售 | 高置信度但**保外**；验证渠道校验 |
+
+```bash
+DEMO_SN=SN-P2-0002 go run ./cmd/demo
+```
+
+## 6. 测试
+
+```bash
+go test ./...          # 全绿
+go test ./internal/workflow -v
+```
+
+工作流测试用的是 Temporal 的 `testsuite`（进程内、mock clock），**不需要起服务**，所以 CI 里能直接跑。
+
+## 7. 已知省略（不是遗漏，是刻意）
+
+- 预约/维修/质检三个节点只做状态推进，没有真实排期与派单
+- 备件预测未实现（属 P2，且它不是 LLM 问题）
+- 检索层（pgvector / Neo4j）未接入，故障树用一张表代替
+- 前端审批台未做，审批单只落日志
+- 真实 ERP / 设备云 / 物流全部为 SQLite + 桩
+- OTel 未接入，用 `log/slog` 结构化日志代替 trace
+
+这些省略不影响上面那张"它证明什么"的表——**证明的每一条都在 `go test` 里有对应用例**。
+
+## 8. 真机验证记录（Temporal 1.10.2 / Server 1.32.3）
+
+用 `temporal server start-dev` 起真实服务，worker + demo 全链路跑通，三个场景结果与 simulate 一致：
+
+| 场景 | 置信度 | 是否人审 | 保修 | 报价 |
+|---|---|---|---|---|
+| M1 授权渠道 | 0.425 | 是 | warranty（365 天内） | USD 0.00 |
+| P2 授权 + Care | 0.900 | 否 | care（激光管 180 天已过，Care 延保生效） | USD 0.00 |
+| F2 非授权转售 | 1.000 | 否 | none（渠道校验不通过） | USD 208.25 |
+
+### 跑真服务才暴露的三个问题
+
+这三个都是设计文档审不出来、单元测试也测不出来的，值得单独记一笔：
+
+**① `localhost:7233` 在 macOS 上解析到 `::1`，gRPC 握手超时**
+
+`client.DefaultHostPort` 是 `localhost:7233`。worker 能连上（它先尝试 IPv4），demo 直接报
+`failed reaching server: context deadline exceeded`。改成显式 `127.0.0.1:7233` 立刻正常。
+**教训**：本地开发环境的默认地址不要用 `localhost`，尤其在同时装了 v4/v6 栈的机器上。
+
+**② 诊断结论在人工复核之后才落库，审批人看到的是空的**
+
+第一版把 `st.applyDiagnosis(diag)` 写在复核 `Await` 之后。结果是 `AwaitingReview=true` 时
+`Diagnosis == nil`——审批人打开工单什么也看不到，演示脚本也因此空指针崩溃。
+正确顺序是**先落状态，再等人审**：人工复核的对象就是那条已经记录在案的结论。
+
+顺带发现第三个更隐蔽的时序问题：`AwaitingReview` 这个标记如果放在 `CreateApprovalTask`
+这个 Activity **之后**设置，外部 Query 会看到一个"诊断已完成但还没在等人审"的中间态。
+Activity 调用会让出执行权，Query 完全可能落在这个窗口里。所以标记必须设置在**任何会让出
+执行权的调用之前**。
+
+**③ 超时默认放行的诱惑**
+
+写复核超时分支时最容易顺手写 `if !ok { continue }`（超时就继续往下走）。这等于把置信度闸门
+完全废掉——低置信度的工单会静默进入维修流程。代码里强制走 `escalate`，并有
+`TestWorkflow_ReviewTimeoutEscalates` 盯着。
+
+### 接真模型（通义 qwen-plus）后暴露的三个问题
+
+**④ 模型看不到我们用来校验的 schema —— 输出契约必须写在 prompt 里**
+
+第一版 system prompt 只写了规则（"只用 BOM 里的 SKU""不要输出金额"），没写字段清单。
+schema 只存在于校验代码里，模型根本不知道。结果 qwen-plus 返回：
+
+```json
+{"fault_code":"LASER_NO_OUTPUT","checked_nodes":[...],
+ "required_bom":["PSU-M1-24V-5A","LT-M1-80W-FC"]}
+```
+
+漏了 `is_hardware` / `remote_fixable` / `evidence` 三个必填字段，`required_bom` 还是字符串数组
+而不是对象数组。修复重试两次仍然失败，最终 `output_schema_invalid` 降级。
+
+**教训**：JSON Schema 是兜底，不是沟通手段。prompt 里要有完整的字段清单、类型、示例，
+schema 只在模型违约时负责拦下。修完 prompt 一次通过。
+
+**⑤ 3 次采样串行会打爆 Activity 超时**
+
+一次诊断 = 3 次采样 × 2 轮（工具调用 + 出结论）= 6 次模型调用。串行跑在 qwen-plus 上
+经常超过 30s，`StartToCloseTimeout` 直接超时，工单卡在 diagnosis 节点。
+
+改成并发执行（采样之间彼此独立，且每个采样用独立网关实例避免幂等缓存串味），
+延迟降到单次调用的量级，同时把 Diagnose 的超时预算单独提到 90s。
+
+**⑥ 用 `lsof -ti:7233 | kill` 会杀掉 Temporal 服务端**
+
+调试时想停 worker，结果 `lsof -ti:7233` 命中的是服务端。worker 不监听 7233，
+它只是客户端。停 worker 请按 task id 或进程名。
+
+`cmd/probe` 就是排查这类问题的工具：它用真实模型跑两轮诊断（工具调用 + 出结论），
+打印原始输出与 schema 校验结果，比在 app 里加日志快得多。
+
+## 9. 关于模型接入
+
+`internal/llm` 实现的是 **OpenAI 兼容协议**（`POST /chat/completions`），DeepSeek / 通义 /
+智谱 / 硅基流动 / vLLM / OpenAI 都能直接用。
+
+**Command Code 的 API Key 不能用在这里**，实测结论：
+
+| 尝试 | 结果 |
+|---|---|
+| `POST /v1/messages`（Anthropic 协议，x-api-key 与 Bearer 都试过） | `404 not a registered API route` |
+| `POST /v1/chat/completions`（OpenAI 协议） | 同上 404 |
+| `POST /v1/generate`（可用，但需 `x-command-code-version` 头） | 400：要求 `config.workingDir` / `config.date` / `config.environment` 等 CLI 会话上下文 |
+
+也就是说它暴露的是 CLI 自己的 Agent 执行协议，不是通用模型接口。要用真模型，换任意一家
+OpenAI 兼容的 key 填进 `.env` 即可，代码不用改。
+
+## 10. Prompt 与 Schema 同源（防漂移）
+
+第 8 节问题 ④ 的根因是"schema 在代码里、prompt 在文本里，两份各自维护"。修法不是把
+字段清单再抄一遍到 prompt，而是**让 prompt 从 schema 生成**：
+
+```
+model.FaultTree ──┬─▶ schema 的 fault_code.enum
+model.KnownParts ─┘        │
+                           ▼
+                   DiagnosisSchema ──┬─▶ 运行时校验（jsonschema）
+                                     └─▶ 结构示例 + 字段说明 ──▶ DiagnosisSystemPrompt
+```
+
+现在字段名、类型、必填标记、枚举、对象数组的形状都只有一份来源。新增字段只改 schema，
+prompt 自动跟着变。
+
+### 七条守卫（`internal/agent/schema_test.go`）
+
+| 测试 | 守的是什么 |
+|---|---|
+| `TestSkeletonValidatesAgainstSchema` | 生成的示例必须通过 schema 自身校验——最硬的一条自洽检查 |
+| `TestContractCoversEverySchemaProperty` | 每个字段都出现在 prompt 里 |
+| `TestContractMarksRequiredFields` | 必填字段没有被标成可选 |
+| `TestSchemaEnumMatchesFaultTree` | schema 枚举与 `FaultTree` 完全一致 |
+| `TestPromptListsKnownParts` | 已知备件清单与 `KnownParts` 一致 |
+| `TestRenderRejectsUnsupportedType` | 遇到不支持的 schema 类型直接报错，不静默渲染成 unknown |
+| `TestPromptIsDeterministic` | prompt 逐字节稳定（map 遍历必须排序，否则 prompt 缓存失效） |
+
+`TestPromptIsDeterministic` 这条容易被忽略但直接影响成本：system prompt 是稳定前缀，
+一旦顺序抖动，provider 侧的缓存命中率归零。
+
+### 调试入口
+
+```bash
+go run ./cmd/probe -prompt     # 打印由 schema 生成的 system prompt，人工核对
+go run ./cmd/probe             # 用真模型跑两轮，打印原始输出与 schema 校验结果
+```
+
+### 实测：形状说明是必要的
+
+只给出类型表达式 `array<object{sku: string, qty: integer}>` 时，qwen-plus 仍会把
+`required_bom` 写成 `["PSU_500W"]`（4/4 复现）。在字段说明里补一句由 schema 生成的
+`元素必须是对象，形如 {"sku": string, "qty": integer}，不接受字符串数组` 之后，
+降到约 1/3 失败，剩余靠修复重试兜住。
+
+**结论**：类型表达式对人清楚，对模型不够；"正例 + 反例"才够。修复重试是第二道防线，
+不能当主防线。
+
+## 11. 评测结果（2026-12-14，qwen-plus）
+
+```bash
+go run ./cmd/eval        # 真模型，16 条标注用例
+go run ./cmd/eval -mock  # 验证评测链路本身，不花钱
+```
+
+| 指标 | 结果 |
+|---|---|
+| top-1 准确率 | **16/16 = 100%** |
+| 分类准确率 | AXIS_STUCK 4/4、EXHAUST_FAIL 3/3、LASER_NO_OUTPUT 5/5、MIRROR_DIRTY 4/4 |
+| 转人工率 | 8/16 = **50%**（阈值 0.85） |
+| 降级率 | 0% |
+| 延迟 | p50 3.8s / p95 5.1s（3 采样并发） |
+| token | 平均 6279 in / 420 out，单次 $0.0030 |
+
+### 不要把这个 100% 当成能力结论
+
+评测集只有 16 条、4 个故障码、描述都带明显关键词。它是**冒烟级**的，用来证明
+"评测链路能跑、指标能测量"，不是 benchmark。真实评测集需要几百条脱敏历史工单，
+还要覆盖口语化描述、多语言、错别字、以及描述与遥测矛盾的情况。
+
+面试时如果被问准确率，正确说法是：
+
+> "我搭了评测链路，16 条冒烟用例 top-1 是 16/16，但这个数字只能说明链路通。
+> 真正有意义的数字需要几百条历史工单，那部分我还没做。"
+
+**这比报一个漂亮的 100% 可信得多。**
+
+### 这轮评测真正暴露的问题：转人工率 50% 过高
+
+一半的工单被打回人工，说明阈值 0.85 配合当前权重 (0.5, 0.3, 0.2) 过于保守：
+要让置信度过线，需要"4 个必查节点全覆盖 + 证据齐"，而模型通常只核查 2-3 个。
+
+这不是 bug，是权重没校准——正好对应设计文档 §20 未决问题 1（是否按故障大类差异化）。
+继续往下走应该做的：
+1. 用标注样本做逻辑回归拟合三因子权重，而不是继续用手拍的 (0.5, 0.3, 0.2)
+2. 按故障大类分别定阈值（电源类误判成本远高于光学类）
+3. 把"转人工"拆成"低置信"与"降级"两个独立指标，现在混在一起看
+
+## 12. 降级测试：证明 C8 不是纸上的
+
+`internal/workflow/degrade_test.go` 注入一个永远返回错误的 Completer，断言：
+
+- 工作流**仍然走到 `node=done`**，不挂起、不报错
+- 诊断标记 `Degraded=true` 且 `NeedsHuman=true`
+- 走人工复核分支，但**保修判定与报价仍然产出**（这部分是确定性代码，不该受模型影响）
+
+这是整个项目里最值得在面试里讲的一条测试：它验证的不是"正常情况能跑"，
+而是"坏的时候仍然正确"。
