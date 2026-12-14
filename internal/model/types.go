@@ -135,6 +135,7 @@ type ConfidenceBreakdown struct {
 type TokenUsage struct {
 	PromptTokens     int
 	CompletionTokens int
+	CachedTokens     int
 }
 
 // Total 返回总 token。

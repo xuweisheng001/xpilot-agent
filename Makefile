@@ -1,9 +1,11 @@
-.PHONY: help simulate eval ctxdemo dev worker demo api test vet tidy clean
+.PHONY: help simulate eval ctxdemo cost route dev worker demo api test vet tidy clean
 
 help:
 	@echo "make simulate - 零依赖跑完整剧本（不需要服务）"
 	@echo "make eval     - 离线评测：准确率/延迟/token 成本"
 	@echo "make ctxdemo  - 上下文装配演示（不调用模型）"
+	@echo "make cost     - token 台账归因分析"
+	@echo "make route    - 意图分流评测"
 	@echo "make dev     - 启动本地 Temporal（前台）"
 	@echo "make worker  - 启动 worker"
 	@echo "make api     - 启动 HTTP 接口"
@@ -31,6 +33,12 @@ eval:
 
 ctxdemo:
 	go run ./cmd/ctxdemo
+
+cost:
+	go run ./cmd/cost
+
+route:
+	go run ./cmd/route
 
 test:
 	go test ./...

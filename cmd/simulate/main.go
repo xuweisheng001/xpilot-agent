@@ -8,6 +8,7 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"io"
 	"log"
@@ -33,13 +34,21 @@ func main() {
 
 	lg := slog.New(slog.NewTextHandler(io.Discard, nil))
 
-	dir, err := os.MkdirTemp("", "xtool-sim")
-	if err != nil {
-		fail("建临时目录失败", err)
-	}
-	defer os.RemoveAll(dir)
+	dbPath := flag.String("db", "", "SQLite 路径（留空则用临时库，跑完即删）")
+	flag.Parse()
 
-	st, err := store.Open(filepath.Join(dir, "sim.db"))
+	cleanup := func() {}
+	if *dbPath == "" {
+		dir, err := os.MkdirTemp("", "xtool-sim")
+		if err != nil {
+			fail("建临时目录失败", err)
+		}
+		cleanup = func() { os.RemoveAll(dir) }
+		*dbPath = filepath.Join(dir, "sim.db")
+	}
+	defer cleanup()
+
+	st, err := store.Open(*dbPath)
 	if err != nil {
 		fail("打开数据库失败", err)
 	}
@@ -54,7 +63,9 @@ func main() {
 		fail("加载技能失败", err)
 	}
 
-	activity.Init(activity.Deps{Store: st, Rules: engine, Skills: skills, Log: lg, MockMode: true})
+	activity.Init(activity.Deps{
+		Store: st, Rules: engine, Skills: skills, Log: lg, MockMode: true, CostSink: st,
+	})
 
 	cases := []struct {
 		title       string

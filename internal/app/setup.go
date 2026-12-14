@@ -68,6 +68,14 @@ func Setup(log *slog.Logger, dbPath string) (*Env, error) {
 
 	recall := os.Getenv("RECALL") != "off"
 
+	woBudget := 0
+	if v := os.Getenv("WORKORDER_TOKEN_BUDGET"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			woBudget = n
+			log.Info("work order token budget", "tokens", n)
+		}
+	}
+
 	ctxBudget := 0
 	if v := os.Getenv("CTX_BUDGET"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil && n > 0 {
@@ -77,15 +85,17 @@ func Setup(log *slog.Logger, dbPath string) (*Env, error) {
 	}
 
 	activity.Init(activity.Deps{
-		Store:         st,
-		Rules:         engine,
-		Skills:        skills,
-		ContextBudget: ctxBudget,
-		Memory:        mem,
-		RecallEnabled: recall,
-		LLM:           completer,
-		Log:           log,
-		MockMode:      mock,
+		Store:                st,
+		Rules:                engine,
+		Skills:               skills,
+		ContextBudget:        ctxBudget,
+		Memory:               mem,
+		RecallEnabled:        recall,
+		CostSink:             st,
+		WorkOrderTokenBudget: woBudget,
+		LLM:                  completer,
+		Log:                  log,
+		MockMode:             mock,
 	})
 
 	if !recall {

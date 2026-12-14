@@ -11,6 +11,9 @@ import (
 
 	"xtool/agent-mvp/internal/app"
 	"xtool/agent-mvp/internal/model"
+	"xtool/agent-mvp/internal/router"
+	"xtool/agent-mvp/internal/rules"
+	"xtool/agent-mvp/internal/store"
 	"xtool/agent-mvp/internal/workflow"
 )
 
@@ -36,6 +39,7 @@ func main() {
 	defer c.Close()
 
 	mux := http.NewServeMux()
+	mux.HandleFunc("POST /ask", askHandler(env.Store, env.Rules))
 	mux.HandleFunc("POST /workorders", startHandler(c))
 	mux.HandleFunc("GET /workorders/{no}", queryHandler(c))
 	mux.HandleFunc("POST /workorders/{no}/signals/{name}", signalHandler(c))
@@ -47,6 +51,39 @@ func main() {
 	log.Info("api listening", "addr", addr)
 	if err := http.ListenAndServe(addr, mux); err != nil {
 		log.Error("server exited", "err", err)
+	}
+}
+
+// askHandler 是意图分流的入口：能直达的直接回答（零 token），
+// 直达不了才落回诊断流程。误分流的代价高于多花一次 token，所以判据保守。
+func askHandler(st *store.Store, eng *rules.Engine) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		var req struct {
+			Q string `json:"q"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			http.Error(w, "bad json", http.StatusBadRequest)
+			return
+		}
+
+		d := router.Classify(req.Q)
+		answer, handled := router.Answer(r.Context(), st, eng, req.Q)
+		if handled {
+			writeJSON(w, map[string]any{
+				"routed": true,
+				"intent": string(d.Intent),
+				"rule":   d.Rule,
+				"answer": answer,
+				"tokens": 0,
+			})
+			return
+		}
+		// 交给诊断 Agent（此处只返回判定，真正的编排在 /workorders）
+		writeJSON(w, map[string]any{
+			"routed": false,
+			"intent": string(router.IntentUnknown),
+			"note":   "需要诊断 Agent，请通过 POST /workorders 建单",
+		})
 	}
 }
 

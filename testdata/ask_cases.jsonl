@@ -1,0 +1,20 @@
+{"q":"SN-M1-0001 的保修期到什么时候？","want":"warranty_check"}
+{"q":"SN-P2-0002 还在保吗","want":"warranty_check"}
+{"q":"SN-F2-0003 是不是已经过保了","want":"warranty_check"}
+{"q":"帮我查一下 SN-M1-0004 warranty 状态","want":"warranty_check"}
+{"q":"SN-P2-0005 保修期多久","want":"warranty_check"}
+{"q":"SN-M1-0001 是什么型号","want":"device_info"}
+{"q":"SN-P2-0002 的购买渠道是哪个","want":"device_info"}
+{"q":"SN-F2-0003 设备档案","want":"device_info"}
+{"q":"SN-M1-0004 which model is it","want":"device_info"}
+{"q":"SN-M1-0001 绑了 Care 吗","want":"care_status"}
+{"q":"SN-P2-0002 的 care 权益还在吗","want":"care_status"}
+{"q":"SN-M1-0004 有没有延保","want":"care_status"}
+{"q":"雕刻边缘模糊是什么原因","want":"unknown"}
+{"q":"机器不出光怎么办","want":"unknown"}
+{"q":"排烟不畅，房间里全是味道","want":"unknown"}
+{"q":"保修期内换激光管要多少钱","want":"unknown"}
+{"q":"轨道卡住了，能上门吗","want":"unknown"}
+{"q":"我刚买的机器坏了","want":"unknown"}
+{"q":"SN-M1-0001 雕刻出来深浅不一","want":"unknown"}
+{"q":"你们的退货政策是什么","want":"unknown"}

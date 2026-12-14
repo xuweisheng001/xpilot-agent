@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"xtool/agent-mvp/internal/agent"
+	"xtool/agent-mvp/internal/cost"
 	"xtool/agent-mvp/internal/llm"
 	"xtool/agent-mvp/internal/memory"
 	"xtool/agent-mvp/internal/model"
@@ -38,7 +39,15 @@ type Deps struct {
 	// Memory 是情景记忆索引；为 nil 或 RecallEnabled=false 时不注入参考案例。
 	Memory        *memory.Index
 	RecallEnabled bool
+	// CostSink 接收模型调用账目（归因用）。为 nil 时不记账。
+	CostSink cost.Sink
+	// WorkOrderTokenBudget 是单工单的模型 token 总预算（默认 60000，见设计文档 §14.4）。
+	// 它按采样数均摊到每个采样上——并发采样时没法"边跑边扣"，所以用均摊来 enforce。
+	WorkOrderTokenBudget int
 }
+
+// defaultWorkOrderTokens 是单工单默认预算【假设】，来自设计文档 §14.4。
+const defaultWorkOrderTokens = 60000
 
 var d Deps
 
@@ -155,10 +164,19 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 			if d.ContextBudget > 0 {
 				spec.ContextBudget = d.ContextBudget
 			}
+			// 单工单预算均摊到每个采样：并发下无法边跑边扣，均摊是唯一可 enforce 的做法
+			woBudget := d.WorkOrderTokenBudget
+			if woBudget <= 0 {
+				woBudget = defaultWorkOrderTokens
+			}
+			spec.TokenBudget = woBudget / sampleN
 			runner := &agent.Runner{
 				Completer:    completer,
 				Gateway:      gw,
 				Spec:         spec,
+				Sink:         d.CostSink,
+				CaseNo:       s.CaseNo,
+				Sample:       i + 1,
 				SystemPrompt: agent.DiagnosisSystemPrompt,
 				OutputSchema: agent.DiagnosisSchema,
 				Log:          d.Log,
@@ -187,6 +205,7 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 				usage: model.TokenUsage{
 					PromptTokens:     out.Usage.PromptTokens,
 					CompletionTokens: out.Usage.CompletionTokens,
+					CachedTokens:     out.Usage.CachedTokens,
 				},
 				compressed: out.ContextCompressed,
 				ctxTokens:  out.ContextTokens,
@@ -204,6 +223,7 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 	for _, o := range outs {
 		usage.PromptTokens += o.usage.PromptTokens
 		usage.CompletionTokens += o.usage.CompletionTokens
+		usage.CachedTokens += o.usage.CachedTokens
 		if o.compressed {
 			ctxCompressed = true
 		}
@@ -263,6 +283,10 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 	diag.MissingSteps = rep.Missing
 	diag.PendingSteps = rep.PendingUser
 	diag.Usage = usage
+	if usage.Total() > woBudgetFor(d) {
+		logWarn("workorder_budget_exceeded", "case", s.CaseNo,
+			"used", usage.Total(), "budget", woBudgetFor(d))
+	}
 	diag.ContextCompressed = ctxCompressed
 	diag.ContextTokens = ctxTokens
 
@@ -479,6 +503,14 @@ func Settle(_ context.Context, s model.Snapshot, q model.Quote) error {
 		Description: s.Description,
 		Resolution:  resolution,
 	})
+}
+
+// woBudgetFor 返回生效的单工单预算。
+func woBudgetFor(d Deps) int {
+	if d.WorkOrderTokenBudget > 0 {
+		return d.WorkOrderTokenBudget
+	}
+	return defaultWorkOrderTokens
 }
 
 func partFlags(s model.Snapshot) (consumable, accessory bool) {

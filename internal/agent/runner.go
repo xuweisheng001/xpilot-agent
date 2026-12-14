@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"time"
 
 	agentctx "xtool/agent-mvp/internal/context"
+	"xtool/agent-mvp/internal/cost"
 	"xtool/agent-mvp/internal/llm"
 	"xtool/agent-mvp/internal/tools"
 )
@@ -55,6 +57,12 @@ type Runner struct {
 	SystemPrompt string
 	OutputSchema string
 	Log          *slog.Logger
+
+	// 成本台账：每次模型调用记一条，带工单/Agent/轮次/用途四个维度。
+	// 归因必须发生在写入时，事后翻日志是查不出"哪一段在涨"的。
+	Sink   cost.Sink
+	CaseNo string
+	Sample int
 }
 
 // Run 执行循环。返回 error 表示不可恢复的编程错误；业务失败一律走 Degraded。
@@ -69,6 +77,7 @@ func (r *Runner) Run(ctx context.Context, userPrompt string) (Output, error) {
 
 	out := Output{}
 	repairs := 0
+	afterRepair := false
 
 	for i := 0; i < r.Spec.MaxIterations; i++ {
 		out.Iterations = i + 1
@@ -97,11 +106,13 @@ func (r *Runner) Run(ctx context.Context, userPrompt string) (Output, error) {
 		}
 		out.ContextTokens = asm.Tokens
 
+		callStart := time.Now()
 		resp, err := r.Completer.Complete(ctx, llm.Request{
 			Messages:    asm.Messages,
 			Tools:       defs,
 			Temperature: 0,
 		})
+		latency := time.Since(callStart)
 		if err != nil {
 			// C8：模型不可用时降级，而不是把错误抛给编排层让工单卡住
 			out.Degraded = true
@@ -109,8 +120,10 @@ func (r *Runner) Run(ctx context.Context, userPrompt string) (Output, error) {
 			out.Usage = budgetUsage(budget)
 			return out, nil
 		}
+		r.record(resp, latency, afterRepair)
 		out.Usage.PromptTokens += resp.Usage.PromptTokens
 		out.Usage.CompletionTokens += resp.Usage.CompletionTokens
+		out.Usage.CachedTokens += resp.Usage.CachedTokens
 		budget.Add(resp.Usage)
 
 		if len(resp.ToolCalls) == 0 {
@@ -125,6 +138,7 @@ func (r *Runner) Run(ctx context.Context, userPrompt string) (Output, error) {
 					out.Reason = "output_schema_invalid"
 					return out, nil
 				}
+				afterRepair = true
 				turns = append(turns, agentctx.Turn{
 					Assistant: llm.Message{Role: llm.RoleAssistant, Content: resp.Content},
 					Follow: []llm.Message{{
@@ -165,6 +179,34 @@ func (r *Runner) Run(ctx context.Context, userPrompt string) (Output, error) {
 	out.Degraded = true
 	out.Reason = "iteration_limit"
 	return out, nil
+}
+
+// record 写一条成本账目。Sink 为空时静默跳过（测试与离线场景）。
+func (r *Runner) record(resp llm.Response, latency time.Duration, afterRepair bool) {
+	if r.Sink == nil {
+		return
+	}
+	purpose := cost.PurposeToolLoop
+	if afterRepair {
+		purpose = cost.PurposeRepair
+	}
+	if err := r.Sink.AddCost(cost.Entry{
+		CaseNo:    r.CaseNo,
+		Agent:     r.Spec.Name,
+		Purpose:   purpose,
+		Sample:    r.Sample,
+		Iteration: 0,
+		Model:     "",
+		Prompt:    resp.Usage.PromptTokens,
+		Complete:  resp.Usage.CompletionTokens,
+		Cached:    resp.Usage.CachedTokens,
+		LatencyMS: latency.Milliseconds(),
+		At:        time.Now(),
+	}); err != nil && r.Log != nil {
+		// 记账失败不能让诊断失败，但必须留痕——否则台账会静默缺数据，
+		// 归因结论就是错的。
+		r.Log.Warn("cost_record_failed", "agent", r.Spec.Name, "err", err.Error())
+	}
 }
 
 func budgetUsage(b *llm.Budget) llm.Usage { return llm.Usage{PromptTokens: b.Used()} }

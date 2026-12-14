@@ -10,6 +10,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"xtool/agent-mvp/internal/cost"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/tools"
 )
@@ -70,6 +71,21 @@ CREATE TABLE IF NOT EXISTS parts (
   consumable INTEGER NOT NULL DEFAULT 0,
   accessory  INTEGER NOT NULL DEFAULT 0
 );
+CREATE TABLE IF NOT EXISTS token_ledger (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  case_no     TEXT NOT NULL,
+  agent       TEXT NOT NULL,
+  purpose     TEXT NOT NULL,
+  sample      INTEGER NOT NULL DEFAULT 0,
+  iteration   INTEGER NOT NULL DEFAULT 0,
+  model       TEXT NOT NULL,
+  prompt_tok  INTEGER NOT NULL,
+  complete_tok INTEGER NOT NULL,
+  cached_tok  INTEGER NOT NULL,
+  latency_ms  INTEGER NOT NULL,
+  at_ts       INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_ledger_case ON token_ledger(case_no);
 CREATE TABLE IF NOT EXISTS case_memory (
   case_no     TEXT PRIMARY KEY,
   sn          TEXT NOT NULL,
@@ -95,6 +111,10 @@ func Open(path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	// SQLite 单文件写入会互相阻塞。诊断里 3 个采样是并发跑并同时记账，
+	// 默认连接池会触发 "database is locked"——而错误一旦被忽略，台账就静默少记。
+	// MVP 阶段直接串行化写入，简单且不会错。
+	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(schema); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("建表: %w", err)
@@ -214,6 +234,45 @@ func (s *Store) seed() error {
 		}
 	}
 	return nil
+}
+
+// AddCost 实现 cost.Sink，把一次模型调用记入台账。
+func (s *Store) AddCost(e cost.Entry) error {
+	if e.At.IsZero() {
+		e.At = time.Now()
+	}
+	_, err := s.db.Exec(
+		`INSERT INTO token_ledger(case_no,agent,purpose,sample,iteration,model,
+		  prompt_tok,complete_tok,cached_tok,latency_ms,at_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		e.CaseNo, e.Agent, e.Purpose, e.Sample, e.Iteration, e.Model,
+		e.Prompt, e.Complete, e.Cached, e.LatencyMS, e.At.Unix(),
+	)
+	return err
+}
+
+// CostEntries 读出全部账目（按时间正序）。
+func (s *Store) CostEntries() ([]cost.Entry, error) {
+	rows, err := s.db.Query(
+		`SELECT case_no,agent,purpose,sample,iteration,model,
+		        prompt_tok,complete_tok,cached_tok,latency_ms,at_ts
+		 FROM token_ledger ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []cost.Entry
+	for rows.Next() {
+		var e cost.Entry
+		var ts int64
+		if err := rows.Scan(&e.CaseNo, &e.Agent, &e.Purpose, &e.Sample, &e.Iteration, &e.Model,
+			&e.Prompt, &e.Complete, &e.Cached, &e.LatencyMS, &ts); err != nil {
+			return nil, err
+		}
+		e.At = time.Unix(ts, 0)
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 // CaseMemory 是一条沉淀下来的历史工单（情景记忆）。

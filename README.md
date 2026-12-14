@@ -27,6 +27,8 @@ xTool 工单售后 Agent 层的**可运行切片**。目的不是做成产品，
 | **程序性记忆（Skill）可执行、可验证** | `internal/skill` + `skills/*.yaml` | `skill_test.go` 13 条 + 步骤遵循率指标 |
 | **上下文可压缩且不丢关键信息** | `internal/context` 分层装配 + 回取指针 | `context_test.go` 8 条，含"最新一轮永不折叠" |
 | **长期记忆可检索且不污染判断** | `internal/memory` 向量/关键词双通道 + 冲突降权 | `memory_test.go` 8 条；A/B 见第 15 节 |
+| **Token 花在哪能查清（归因）** | `internal/cost` 台账 + `cmd/cost` | 按 Agent/用途/工单三维拆解 + 异常工单 |
+| **简单查询不触发模型（分流）** | `internal/router` 规则直达 + `/ask` | 20 条用例：分流 60%、误分流 0 |
 
 ## 2. 目录
 
@@ -37,6 +39,8 @@ cmd/demo        端到端剧本，打印可读的流程流水
 cmd/simulate    零依赖剧本（进程内引擎，不需要 Temporal 服务）
 cmd/eval        离线评测：top-1 准确率 / 转人工率 / 延迟 / token 成本
 cmd/ctxdemo     上下文装配演示：不同预算下保留/折叠多少轮（不调用模型）
+cmd/cost        token 台账归因：按 Agent / 用途 / 工单拆解，找异常工单
+cmd/route       意图分流评测：分流比、意图准确率、误分流数
 docs/           技术债务与缺陷的闭环记录（每个问题一份，见 docs/README.md）
 cmd/probe       模型调试探针：打印原始输出与 schema 校验结果
 internal/
@@ -534,3 +538,84 @@ score = 0.7 × 文本相似度 + 0.2 × 同机型 + 0.1 × 同故障码
 现象 → 影响 → 根因 → 定位 → 修复 → 验证 → 遗留 → 教训。
 
 索引见 [docs/README.md](docs/README.md)。目前 9 份，其中 6 条是**跑起来才暴露**的。
+
+## 17. Token 优化：计量 → 归因 → 分流 → 预算
+
+这道题最容易答成"我会看日志"。真正的答案是四个层次，缺一层就查不清。
+
+### 层次一：计量
+
+每次诊断带 `TokenUsage{Prompt, Completion, Cached}`。
+**缓存 token 必须单独记**——DashScope 返回里有 `prompt_tokens_details.cached_tokens`，
+丢了它等于把已经付过钱的折扣数据扔掉。
+
+### 层次二：归因（这是查"涨得快"的关键）
+
+```bash
+go run ./cmd/simulate -db file:sim.db   # 产生数据
+go run ./cmd/cost -db file:sim.db
+```
+
+输出：
+
+```
+账目 18 条，涉及 3 张工单
+
+按 Agent：
+  diagnosis        18 次    27000 in      0 cached   2340 out  100.0%  $0.0136
+
+按用途：
+  tool_loop        18 次    27000 in      0 cached   2340 out  100.0%  $0.0136
+
+按工单：中位数 9780 token，P95 9780 token
+缓存命中率：0.0%
+```
+
+**归因的本质是写入时就把维度打进去**：`case_no / agent / purpose / sample / iteration`。
+事后翻日志是凑不出这四个维度的。
+
+`purpose` 特意区分 `tool_loop` 与 `repair`：**修复重试是最容易被忽视的成本放大器**，
+一次 schema 不合规会多两次调用，但在"一次诊断"的视角里完全看不见。
+
+排查顺序（写在 `cmd/cost` 的输出里）：
+
+1. 先看**用途** —— repair 占比高说明输出契约有问题，不是模型贵
+2. 再看**异常工单** —— 通常是工具被拒或迭代次数异常导致的重复调用
+3. 最后看**缓存命中率** —— 低于 50% 说明稳定前缀被破坏了
+
+### 层次三：分流
+
+```bash
+go run ./cmd/route
+```
+
+20 条用例：**分流 12/20 = 60%，意图准确率 12/12，误分流 0**。
+
+分流判据刻意保守：**意图明确 + 抽到 S/N** 才直达。所以
+
+- `"SN-M1-0001 的保修期到什么时候？"` → 直达，零 token，日期算自数据库
+- `"保修期内换激光管要多少钱"` → 意图匹配了但**没有 S/N**，交回模型
+- `"雕刻边缘模糊是什么原因"` → 交回模型
+
+**误分流的代价远高于多花一次 token**：给用户一个基于错误设备的确定答案是事故，
+多调一次模型只是花钱。
+
+### 层次四：预算
+
+| 层级 | 机制 | 位置 |
+|---|---|---|
+| 单次调用 | `Spec.TokenBudget`，超限判降级 | `internal/agent` |
+| 上下文 | `ContextBudget`，折叠旧轮次 | `internal/context` |
+| 单工单 | 60000 token 均摊到 3 个采样 | `internal/activity` |
+
+单工单为什么用"均摊"而不是"边跑边扣"：三个采样是并发的，没有共享计数器；
+均摊是并发下唯一可 enforce 的做法。超限会打 `workorder_budget_exceeded` 日志。
+
+### 一个诚实的说明
+
+缓存命中率目前是 **0%**。不是统计坏了，是我们**没有主动设置 `cache_control`**，
+只依赖 provider 的隐式缓存，而这次的 system prompt 前缀虽然稳定（
+`TestPromptIsDeterministic` 守着），但没到最小缓存粒度。
+
+要真正吃到缓存折扣，需要：把稳定前缀显式标记、确保前缀长度超过阈值、
+并观测 `cached_tokens` 是否上升。这块是明确的待办。

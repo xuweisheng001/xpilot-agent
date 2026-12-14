@@ -63,6 +63,10 @@ type Request struct {
 type Usage struct {
 	PromptTokens     int
 	CompletionTokens int
+	// CachedTokens 是命中 provider 侧 prompt 缓存的输入 token。
+	// 这部分通常按 10%-50% 计价，是成本优化的第一个抓手——
+	// 不记录它，等于把已经付过钱的折扣丢掉。
+	CachedTokens int
 }
 
 // Total 返回输入+输出 token。
@@ -153,8 +157,11 @@ type wireResponse struct {
 		} `json:"message"`
 	} `json:"choices"`
 	Usage struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
+		PromptTokens        int `json:"prompt_tokens"`
+		CompletionTokens    int `json:"completion_tokens"`
+		PromptTokensDetails struct {
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
 	} `json:"usage"`
 	Error *struct {
 		Message string `json:"message"`
@@ -237,6 +244,7 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 		Usage: Usage{
 			PromptTokens:     parsed.Usage.PromptTokens,
 			CompletionTokens: parsed.Usage.CompletionTokens,
+			CachedTokens:     parsed.Usage.PromptTokensDetails.CachedTokens,
 		},
 	}
 	for _, tc := range parsed.Choices[0].Message.ToolCalls {
