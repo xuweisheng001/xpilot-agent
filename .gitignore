@@ -1,0 +1,20 @@
+# 运行时产物
+xtool.db
+xtool.db-shm
+xtool.db-wal
+*.db
+
+# 本地配置（含 API Key）
+.env
+
+# 构建产物（仅根目录下的二进制，不要写成裸模式，否则会误伤 cmd/ 下的同名目录）
+/bin/
+/simulate
+/demo
+/worker
+/api
+/eval
+/probe
+
+# macOS
+.DS_Store
