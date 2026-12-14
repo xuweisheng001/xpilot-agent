@@ -1,0 +1,16 @@
+{"sn":"SN-M1-0001","description":"laser no output, power curve is flat","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-M1-0001","description":"machine runs but nothing is engraved, red light on","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-M1-0001","description":"no laser beam at all after firmware update","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-P2-0002","description":"laser output is very weak, water temperature high","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-P2-0002","description":"engraving is extremely faint even at 100% power","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-M1-0004","description":"engraving edges are blurry and depth is uneven","want":"MIRROR_DIRTY"}
+{"sn":"SN-M1-0004","description":"burn marks are inconsistent across the bed, looks like dirty optics","want":"MIRROR_DIRTY"}
+{"sn":"SN-M1-0004","description":"after weeks of use the cut quality degraded, lens looks cloudy","want":"MIRROR_DIRTY"}
+{"sn":"SN-M1-0004","description":"scratches on the mirror, output power dropped noticeably","want":"MIRROR_DIRTY"}
+{"sn":"SN-P2-0005","description":"the gantry is stuck and does not move along the rail","want":"AXIS_STUCK"}
+{"sn":"SN-P2-0005","description":"axis error E-AXIS-02, head stopped moving mid job","want":"AXIS_STUCK"}
+{"sn":"SN-P2-0005","description":"belt seems loose, carriage jams when starting a job","want":"AXIS_STUCK"}
+{"sn":"SN-P2-0005","description":"position offset after a few minutes of running","want":"AXIS_STUCK"}
+{"sn":"SN-F2-0003","description":"smoke is not exhausting, room fills with fumes","want":"EXHAUST_FAIL"}
+{"sn":"SN-F2-0003","description":"exhaust fan makes noise and airflow is almost zero","want":"EXHAUST_FAIL"}
+{"sn":"SN-F2-0003","description":"no airflow from the duct, filter may be clogged","want":"EXHAUST_FAIL"}
