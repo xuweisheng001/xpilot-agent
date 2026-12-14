@@ -39,7 +39,7 @@ const jsonObject = `"type":"object","additionalProperties":false`
 // DeviceLogsTool 读取设备日志与遥测（绿级，只读）。
 func DeviceLogsTool(b Backend) Tool {
 	return New(Spec{
-		Name:        "device.logs",
+		Name:        ToolDeviceLogs,
 		Description: "读取设备遥测与错误码。诊断时优先于向用户提问。",
 		InputSchema: json.RawMessage(`{` + jsonObject + `,"properties":{"sn":{"type":"string"}},"required":["sn"]}`),
 		OutputSchema: json.RawMessage(`{` + jsonObject + `,"properties":{` +
@@ -103,7 +103,7 @@ func PartStockTool(b Backend) Tool {
 // 而是刻意演示"橙级操作在无人审批时被硬拦截"，也就是写闸门真的在生效。
 func PartAllocateTool() Tool {
 	return New(Spec{
-		Name:        "part.allocate",
+		Name:        ToolPartAllocate,
 		Description: "锁定备件库存。需人工审批通过后执行。",
 		InputSchema: json.RawMessage(`{` + jsonObject + `,"properties":{` +
 			`"case_no":{"type":"string"},"sku":{"type":"string"},"qty":{"type":"integer","minimum":1}},"required":["case_no","sku","qty"]}`),

@@ -178,6 +178,14 @@ func header(title string, sub ...string) {
 func printResult(r model.Result) {
 	fmt.Printf("最终节点  : %s\n", r.Node)
 	fmt.Printf("服务路径  : %s\n", r.Path)
+	if r.Diagnosis != nil && r.Diagnosis.SkillName != "" {
+		fmt.Printf("排查技能  : %s v%d，遵循 %.0f%%",
+			r.Diagnosis.SkillName, r.Diagnosis.SkillVersion, r.Diagnosis.Adherence*100)
+		if len(r.Diagnosis.PendingSteps) > 0 {
+			fmt.Printf("，待确认 %v", r.Diagnosis.PendingSteps)
+		}
+		fmt.Println()
+	}
 	if r.Warranty != nil {
 		fmt.Printf("保修判定  : in_warranty=%v covered_by=%s （%s）\n",
 			r.Warranty.InWarranty, r.Warranty.CoveredBy, r.Warranty.Reason)

@@ -1,0 +1,19 @@
+name: 光学脏污排查
+version: 2
+match:
+  fault_codes: [MIRROR_DIRTY]
+steps:
+  - id: read_telemetry
+    tool: device.logs
+    expect: 确认功率曲线正常（排除不出光），再看是否有光学相关报错
+  - id: mirror
+    kind: user
+    expect: 镜面是否有灰尘、油污或划痕（需照片）
+  - id: lens
+    kind: user
+    expect: 聚焦镜是否发雾或有烧灼点（需照片）
+  - id: focus
+    kind: user
+    expect: 焦距是否偏移，是否需要重做焦点校准
+min_evidence: 2
+min_adherence: 0.8

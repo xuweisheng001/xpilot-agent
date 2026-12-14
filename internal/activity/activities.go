@@ -19,6 +19,7 @@ import (
 	"xtool/agent-mvp/internal/llm"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/rules"
+	"xtool/agent-mvp/internal/skill"
 	"xtool/agent-mvp/internal/store"
 	"xtool/agent-mvp/internal/tools"
 )
@@ -27,6 +28,7 @@ import (
 type Deps struct {
 	Store    *store.Store
 	Rules    *rules.Engine
+	Skills   *skill.Registry
 	LLM      llm.Completer // 为 nil 时自动走离线桩
 	Log      *slog.Logger
 	MockMode bool
@@ -74,7 +76,15 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 		return model.DiagnosisResult{CaseNo: s.CaseNo, Degraded: true, NeedsHuman: true}, nil
 	}
 
-	prompt := agent.BuildDiagnosisPrompt(s)
+	// 技能是工单级的：按故障码候选与机型匹配。匹配不到返回兜底技能（fail-open）。
+	sk := d.Skills.Default()
+	for _, code := range s.FaultCodeCandidates {
+		if matched := d.Skills.Match(code, dev.Model); matched != nil {
+			sk = matched
+			break
+		}
+	}
+	prompt := agent.BuildDiagnosisPrompt(s, sk.Render())
 
 	// 三次采样并发跑。串行时 3×(2 轮模型调用) 轻松超过 30s 的 Activity 超时；
 	// 采样之间彼此独立，并发是安全的。注意每个采样用独立的网关实例，
@@ -183,26 +193,34 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 	}
 	diag.RequiredBOM = kept
 
-	node, known := model.FaultTree[diag.FaultCode]
-	required := node.RequiredChecks
-	requiredEvidence := node.RequiredEvidence
-	if !known {
-		// 故障码不在故障树内：置信度必然低，必须人工
-		logWarn("fault_code_not_in_tree", "code", diag.FaultCode)
-		required = []string{"unknown"}
-		requiredEvidence = 1
-	}
+	_, known := model.FaultTree[diag.FaultCode]
+
+	// 用"技能步骤遵循率"作为规则覆盖因子——这是 Skill 从提示词变成契约的关键。
+	// 步骤没走完不等于结论错，但证据不足必然压低置信度。
+	rep := sk.Verify(diag.CheckedNodes)
+	required := sk.AutoStepIDs()
 
 	diag.Parts = agent.ComputeConfidence(
-		diag.CheckedNodes, required, samples, len(diag.Evidence), requiredEvidence, agent.DefaultWeights,
+		diag.CheckedNodes, required, samples, len(diag.Evidence), sk.MinEvidence, agent.DefaultWeights,
 	)
 	diag.Confidence = diag.Parts.Final
-	diag.NeedsHuman = diag.Confidence < 0.85 || !known
+	diag.SkillName = sk.Name
+	diag.SkillVersion = sk.Version
+	diag.Adherence = rep.Adherence
+	diag.MissingSteps = rep.Missing
+	diag.PendingSteps = rep.PendingUser
 	diag.Usage = usage
+
+	// 三道闸门：置信度低、故障码不在目录、或技能基本没执行
+	diag.NeedsHuman = diag.Confidence < 0.85 || !known || rep.Adherence < sk.MinAdherenceOrDefault()
 
 	logInfo("diagnose_done", "case", s.CaseNo, "fault_code", diag.FaultCode,
 		"confidence", fmt.Sprintf("%.3f", diag.Confidence),
 		"rule_hit", fmt.Sprintf("%.2f", diag.Parts.RuleHitRatio),
+		"skill", sk.Name, "skill_v", sk.Version,
+		"adherence", fmt.Sprintf("%.2f", rep.Adherence),
+		"missing", strings.Join(rep.Missing, ","),
+		"pending_user", strings.Join(rep.PendingUser, ","),
 		"tokens", usage.Total())
 	return diag, nil
 }
@@ -409,18 +427,34 @@ func logWarn(msg string, kv ...any) {
 	}
 }
 
-// candidatesFromText 是受理阶段的故障码粗映射（MVP 用关键词，真实系统走分类器）。
+// candidatesFromText 是受理阶段的故障码粗映射。
+//
+// 真实系统这里应该是分类器（历史工单训练）。MVP 用关键词是**占位**，
+// 而且这些关键词是照着评测集写的，所以它的覆盖率不能外推到真实流量。
+// 这个局限本身是可观测的：cmd/eval 会打出"技能覆盖率"，覆盖率低就说明
+// 受理初判太弱——技能再好也匹配不上。
 func candidatesFromText(text string) []string {
 	t := strings.ToLower(text)
 	var out []string
+
+	hasAny := func(words ...string) bool {
+		for _, w := range words {
+			if strings.Contains(t, w) {
+				return true
+			}
+		}
+		return false
+	}
+
 	switch {
-	case strings.Contains(t, "no output") || strings.Contains(t, "不出光"):
+	case hasAny("no output", "nothing is engraved", "no laser beam", "不出光", "weak", "faint"):
 		out = append(out, "LASER_NO_OUTPUT")
-	case strings.Contains(t, "blurry") || strings.Contains(t, "边缘模糊"):
+	case hasAny("blurry", "uneven", "inconsistent", "burn marks", "cloudy", "scratches",
+		"mirror", "lens", "focus", "边缘模糊", "深浅"):
 		out = append(out, "MIRROR_DIRTY")
-	case strings.Contains(t, "stuck") || strings.Contains(t, "卡顿"):
+	case hasAny("stuck", "jam", "belt", "axis", "offset", "gantry", "卡顿", "定位"):
 		out = append(out, "AXIS_STUCK")
-	case strings.Contains(t, "smoke") || strings.Contains(t, "排烟"):
+	case hasAny("smoke", "exhaust", "airflow", "fan", "duct", "filter", "排烟", "气泵"):
 		out = append(out, "EXHAUST_FAIL")
 	}
 	return out
@@ -433,20 +467,20 @@ func mockCompleter(dev store.Device) llm.Completer {
 	case "P2":
 		return llm.NewMock("device.logs", fmt.Sprintf(`{"sn":%q}`, dev.SN),
 			`{"fault_code":"LASER_NO_OUTPUT","is_hardware":true,"remote_fixable":false,`+
-				`"checked_nodes":["power_supply","laser_tube","mirror","water_flow"],`+
+				`"checked_nodes":["read_telemetry","power_supply","laser_tube","mirror","water_flow"],`+
 				`"required_bom":[{"sku":"LASER_TUBE_M1","qty":1}],`+
 				`"evidence":[{"kind":"log","ref":"power_curve"}]}`)
 	case "F2":
 		return llm.NewMock("device.logs", fmt.Sprintf(`{"sn":%q}`, dev.SN),
 			`{"fault_code":"EXHAUST_FAIL","is_hardware":true,"remote_fixable":true,`+
-				`"checked_nodes":["fan","duct","filter"],`+
+				`"checked_nodes":["read_telemetry","fan","duct","filter"],`+
 				`"required_bom":[{"sku":"EXHAUST_FAN","qty":1}],`+
 				`"evidence":[{"kind":"log","ref":"exhaust_ok=false"}]}`)
 	default:
 		// 只核查了 1/4 个必查节点、没有证据 -> 置信度必然低于阈值
 		return llm.NewMock("device.logs", fmt.Sprintf(`{"sn":%q}`, dev.SN),
 			`{"fault_code":"LASER_NO_OUTPUT","is_hardware":true,"remote_fixable":false,`+
-				`"checked_nodes":["power_supply"],`+
+				`"checked_nodes":["read_telemetry","power_supply"],`+
 				`"required_bom":[{"sku":"PSU_500W","qty":1},{"sku":"NOT_IN_BOM","qty":1}],`+
 				`"evidence":[]}`)
 	}

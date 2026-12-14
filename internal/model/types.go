@@ -88,8 +88,11 @@ type Snapshot struct {
 	Locale      string
 	Description string
 	Attachments []string
-	Diagnosis   *DiagnosisResult
-	Precheck    *PrecheckResult
+	// FaultCodeCandidates 来自受理阶段的初判。
+	// 技能匹配必须用它，而不是等诊断出故障码再匹配——后者是循环论证。
+	FaultCodeCandidates []string
+	Diagnosis           *DiagnosisResult
+	Precheck            *PrecheckResult
 }
 
 // PartRef 指向 BOM 主数据中的备件。RequiredBOM 必须由主数据填充，不允许模型自造。
@@ -151,6 +154,12 @@ type DiagnosisResult struct {
 	NeedsHuman    bool
 	Degraded      bool
 	Usage         TokenUsage
+	// 技能执行情况，用于计算步骤遵循率与按技能维度做报表
+	SkillName    string
+	SkillVersion int
+	Adherence    float64
+	MissingSteps []string // 漏掉的自动核查步骤
+	PendingSteps []string // 尚未向用户确认的步骤
 }
 
 // PrecheckResult 是备件预检的结构化产出。

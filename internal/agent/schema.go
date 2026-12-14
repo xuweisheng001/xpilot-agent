@@ -166,11 +166,8 @@ func BuildDiagnosisSystemPrompt() (string, error) {
 	b.WriteString("\n\n字段说明（由诊断 schema 生成，勿手工维护）：\n")
 	b.WriteString(contract)
 
-	b.WriteString("\n\n故障码与必查节点：")
-	for _, code := range model.FaultCodes() {
-		node := model.FaultTree[code]
-		fmt.Fprintf(&b, "\n- %s：%s", code, strings.Join(node.RequiredChecks, " / "))
-	}
+	b.WriteString("\n\n可用故障码（只能是这些）：")
+	b.WriteString("\n- " + strings.Join(model.FaultCodes(), "\n- "))
 
 	b.WriteString("\n\n已知备件（只能用这些 SKU）：")
 	for _, p := range model.KnownParts {

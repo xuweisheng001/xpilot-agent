@@ -8,6 +8,7 @@ import (
 	"xtool/agent-mvp/internal/activity"
 	"xtool/agent-mvp/internal/llm"
 	"xtool/agent-mvp/internal/rules"
+	"xtool/agent-mvp/internal/skill"
 	"xtool/agent-mvp/internal/store"
 )
 
@@ -34,6 +35,12 @@ func Setup(log *slog.Logger, dbPath string) (*Env, error) {
 		st.Close()
 		return nil, err
 	}
+	skills, err := skill.Load()
+	if err != nil {
+		st.Close()
+		return nil, err
+	}
+	log.Info("skills loaded", "count", len(skills.All()))
 
 	mock := os.Getenv("LLM_MOCK") == "1"
 	var completer llm.Completer
@@ -52,6 +59,7 @@ func Setup(log *slog.Logger, dbPath string) (*Env, error) {
 	activity.Init(activity.Deps{
 		Store:    st,
 		Rules:    engine,
+		Skills:   skills,
 		LLM:      completer,
 		Log:      log,
 		MockMode: mock,

@@ -22,6 +22,7 @@ import (
 	"xtool/agent-mvp/internal/activity"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/rules"
+	"xtool/agent-mvp/internal/skill"
 	"xtool/agent-mvp/internal/store"
 	"xtool/agent-mvp/internal/workflow"
 )
@@ -48,7 +49,12 @@ func main() {
 	if err != nil {
 		fail("编译规则失败", err)
 	}
-	activity.Init(activity.Deps{Store: st, Rules: engine, Log: lg, MockMode: true})
+	skills, err := skill.Load()
+	if err != nil {
+		fail("加载技能失败", err)
+	}
+
+	activity.Init(activity.Deps{Store: st, Rules: engine, Skills: skills, Log: lg, MockMode: true})
 
 	cases := []struct {
 		title       string
@@ -138,6 +144,12 @@ func printResult(r model.Result) {
 		fmt.Printf("  诊断        : %s  置信度 %.3f（规则 %.2f / 一致 %.2f / 证据 %.2f）\n",
 			r.Diagnosis.FaultCode, r.Diagnosis.Confidence,
 			r.Diagnosis.Parts.RuleHitRatio, r.Diagnosis.Parts.SampleConsistency, r.Diagnosis.Parts.EvidenceCoverage)
+		fmt.Printf("  排查技能    : %s v%d，自动步骤遵循 %.0f%%",
+			r.Diagnosis.SkillName, r.Diagnosis.SkillVersion, r.Diagnosis.Adherence*100)
+		if len(r.Diagnosis.PendingSteps) > 0 {
+			fmt.Printf("，待用户确认 %v", r.Diagnosis.PendingSteps)
+		}
+		fmt.Println()
 		if len(r.Diagnosis.RequiredBOM) > 0 {
 			names := ""
 			for _, p := range r.Diagnosis.RequiredBOM {

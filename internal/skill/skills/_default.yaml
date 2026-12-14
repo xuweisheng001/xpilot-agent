@@ -1,0 +1,11 @@
+name: 通用排查
+version: 1
+match: {}
+steps:
+  - id: read_telemetry
+    tool: device.logs
+    expect: 先取设备遥测，再用它缩小范围
+  - id: collect_evidence
+    expect: 至少拿到一条可复核的证据（日志/照片/视频）
+min_evidence: 1
+min_adherence: 0.8

@@ -10,10 +10,12 @@ import (
 	"xtool/agent-mvp/internal/agent"
 	"xtool/agent-mvp/internal/llm"
 	"xtool/agent-mvp/internal/model"
+	"xtool/agent-mvp/internal/skill"
 )
 
 func main() {
 	// -prompt：只打印由 schema 生成的 system prompt，用于人工核对
+	// -skill：只打印本次匹配到的技能，用于核对技能是否命中
 	if len(os.Args) > 1 && os.Args[1] == "-prompt" {
 		fmt.Println(agent.DiagnosisSystemPrompt)
 		return
@@ -25,9 +27,21 @@ func main() {
 		os.Exit(1)
 	}
 
+	reg, err := skill.Load()
+	if err != nil {
+		fmt.Println("加载技能失败:", err)
+		os.Exit(1)
+	}
+
 	snap := model.Snapshot{
 		CaseNo: "CASE-PROBE", SN: "SN-M1-0001", Model: "M1",
 		Locale: "en-US", Description: "laser no output, power curve is flat",
+		FaultCodeCandidates: []string{"LASER_NO_OUTPUT"},
+	}
+	sk := reg.Match("LASER_NO_OUTPUT", snap.Model)
+	if len(os.Args) > 1 && os.Args[1] == "-skill" {
+		fmt.Println(sk.Render())
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
@@ -35,7 +49,7 @@ func main() {
 
 	msgs := []llm.Message{
 		{Role: llm.RoleSystem, Content: agent.DiagnosisSystemPrompt},
-		{Role: llm.RoleUser, Content: agent.BuildDiagnosisPrompt(snap)},
+		{Role: llm.RoleUser, Content: agent.BuildDiagnosisPrompt(snap, sk.Render())},
 	}
 	tools := []llm.ToolDef{{
 		Name:        "device.logs",

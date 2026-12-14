@@ -13,6 +13,7 @@ import (
 	"xtool/agent-mvp/internal/llm"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/rules"
+	"xtool/agent-mvp/internal/skill"
 	"xtool/agent-mvp/internal/store"
 	"xtool/agent-mvp/internal/workflow"
 )
@@ -37,10 +38,15 @@ func setupWith(t *testing.T, completer llm.Completer, mock bool) *testsuite.Test
 	if err != nil {
 		t.Fatalf("编译规则: %v", err)
 	}
+	skills, err := skill.Load()
+	if err != nil {
+		t.Fatalf("加载技能: %v", err)
+	}
 
 	activity.Init(activity.Deps{
 		Store:    st,
 		Rules:    engine,
+		Skills:   skills,
 		LLM:      completer,
 		Log:      slog.New(slog.NewTextHandler(io.Discard, nil)),
 		MockMode: mock,

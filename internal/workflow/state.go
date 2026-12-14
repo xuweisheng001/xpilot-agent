@@ -75,15 +75,20 @@ func (s *State) applyPrecheck(r model.PrecheckResult) {
 
 // Snapshot 返回给 Activity 的只读视图。
 func (s *State) Snapshot() model.Snapshot {
+	var candidates []string
+	if s.Intake != nil {
+		candidates = s.Intake.FaultCodeCandidates
+	}
 	return model.Snapshot{
-		CaseNo:      s.CaseNo,
-		SN:          s.SN,
-		Model:       s.Model,
-		Node:        s.Node,
-		Locale:      s.Locale,
-		Description: s.Description,
-		Diagnosis:   s.Diagnosis,
-		Precheck:    s.Precheck,
+		FaultCodeCandidates: candidates,
+		CaseNo:              s.CaseNo,
+		SN:                  s.SN,
+		Model:               s.Model,
+		Node:                s.Node,
+		Locale:              s.Locale,
+		Description:         s.Description,
+		Diagnosis:           s.Diagnosis,
+		Precheck:            s.Precheck,
 	}
 }
 

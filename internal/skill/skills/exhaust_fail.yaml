@@ -1,0 +1,18 @@
+name: 排烟故障排查
+version: 1
+match:
+  fault_codes: [EXHAUST_FAIL]
+steps:
+  - id: read_telemetry
+    tool: device.logs
+    expect: 读 exhaust_ok 字段确认是传感器还是真故障
+  - id: fan
+    expect: 结合排气状态判断风扇是否失效
+  - id: duct
+    kind: user
+    expect: 排烟管是否脱落、压扁或被遮挡（需用户检查）
+  - id: filter
+    kind: user
+    expect: 滤芯是否饱和需要更换（需用户检查）
+min_evidence: 1
+min_adherence: 0.8

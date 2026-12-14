@@ -1,0 +1,20 @@
+name: 激光不出光排查
+version: 3
+match:
+  fault_codes: [LASER_NO_OUTPUT]
+steps:
+  - id: read_telemetry
+    tool: device.logs
+    expect: 先读功率曲线与错误码，没看日志之前不要向用户提问
+  - id: power_supply
+    expect: 功率曲线恒为 0 且无报错 → 电源嫌疑
+  - id: water_flow
+    expect: 水温高于 40℃ → 先排除散热保护导致的降功率
+  - id: laser_tube
+    kind: user
+    expect: 输出非 0 但明显偏弱 → 查激光管寿命（需用户提供使用时长）
+  - id: mirror
+    kind: user
+    expect: 边缘模糊或深浅不均 → 查镜片污染（需用户提供照片）
+min_evidence: 2
+min_adherence: 0.8

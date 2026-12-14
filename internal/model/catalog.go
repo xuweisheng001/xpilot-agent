@@ -2,15 +2,14 @@ package model
 
 import "sort"
 
-// FaultNode 描述故障树上的一个故障码：必查节点与所需证据。
+// FaultNode 是故障码的**元数据**。
 //
-// 形态上是"先查 A 再查 B"的因果链，这正是纯向量检索表达不了、必须用图/表
-// 来承载的部分。MVP 用一张表代替 Neo4j，接口保持一致。
+// 排查步骤（先查什么、用什么工具、什么算通过）不在这里，而在 skills/*.yaml 里——
+// 那是程序性记忆，需要运营可改、可评审、可版本化。这里是"这个码是什么"，
+// 那里是"这个码怎么查"，两者职责不同。
 type FaultNode struct {
-	RequiredChecks   []string
-	RequiredEvidence int
-	IsHardware       bool
-	RemoteFixable    bool
+	IsHardware    bool
+	RemoteFixable bool
 }
 
 // FaultTree 是 MVP 覆盖的 Top 故障码。
@@ -18,30 +17,10 @@ type FaultNode struct {
 // 这里是故障码的**唯一来源**：schema 的 enum、prompt 的故障码表、诊断后的
 // 置信度计算全都读它。新增故障码只改这一处。
 var FaultTree = map[string]FaultNode{
-	"LASER_NO_OUTPUT": {
-		RequiredChecks:   []string{"power_supply", "laser_tube", "mirror", "water_flow"},
-		RequiredEvidence: 2,
-		IsHardware:       true,
-		RemoteFixable:    false,
-	},
-	"MIRROR_DIRTY": {
-		RequiredChecks:   []string{"mirror", "lens", "focus"},
-		RequiredEvidence: 2,
-		IsHardware:       true,
-		RemoteFixable:    true,
-	},
-	"AXIS_STUCK": {
-		RequiredChecks:   []string{"belt", "stepper", "rail"},
-		RequiredEvidence: 2,
-		IsHardware:       true,
-		RemoteFixable:    false,
-	},
-	"EXHAUST_FAIL": {
-		RequiredChecks:   []string{"fan", "duct", "filter"},
-		RequiredEvidence: 1,
-		IsHardware:       true,
-		RemoteFixable:    true,
-	},
+	"LASER_NO_OUTPUT": {IsHardware: true, RemoteFixable: false},
+	"MIRROR_DIRTY":    {IsHardware: true, RemoteFixable: true},
+	"AXIS_STUCK":      {IsHardware: true, RemoteFixable: false},
+	"EXHAUST_FAIL":    {IsHardware: true, RemoteFixable: true},
 }
 
 // FaultCodes 返回排序后的故障码列表。

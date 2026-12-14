@@ -26,6 +26,7 @@ import (
 	"xtool/agent-mvp/internal/llm"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/rules"
+	"xtool/agent-mvp/internal/skill"
 	"xtool/agent-mvp/internal/store"
 )
 
@@ -45,13 +46,17 @@ const (
 
 type result struct {
 	evalCase
-	got        string
-	confidence float64
-	needsHuman bool
-	degraded   bool
-	latency    time.Duration
-	usage      model.TokenUsage
-	err        error
+	got          string
+	confidence   float64
+	needsHuman   bool
+	degraded     bool
+	latency      time.Duration
+	usage        model.TokenUsage
+	skillName    string
+	skillVersion int
+	adherence    float64
+	skillMatched bool // 命中的是专属技能还是兜底技能
+	err          error
 }
 
 func main() {
@@ -72,6 +77,10 @@ func main() {
 	engine, err := rules.New()
 	check(err)
 
+	skills, err := skill.Load()
+	check(err)
+	defaultSkillName := skills.Default().Name
+
 	var completer llm.Completer
 	useMock := *mock
 	if !useMock {
@@ -88,7 +97,7 @@ func main() {
 	}
 
 	activity.Init(activity.Deps{
-		Store: st, Rules: engine, LLM: completer, Log: log, MockMode: useMock,
+		Store: st, Rules: engine, Skills: skills, LLM: completer, Log: log, MockMode: useMock,
 	})
 
 	cases, err := loadCases(*file)
@@ -102,9 +111,20 @@ func main() {
 		if err != nil {
 			check(fmt.Errorf("用例 %d 的设备 %s 不存在: %w", i+1, c.SN, err))
 		}
+		// 先跑受理，拿到故障码候选——技能匹配用的是这一步的结果，
+		// 而不是诊断结论本身（否则就是先射箭再画靶）。
+		caseNo := fmt.Sprintf("EVAL-%02d", i+1)
+		intake, intakeErr := activity.Intake(ctx, model.Input{
+			CaseNo: caseNo, SN: c.SN, Description: c.Description, Locale: "en-US",
+		})
+		if intakeErr != nil {
+			check(intakeErr)
+		}
+
 		snap := model.Snapshot{
-			CaseNo: fmt.Sprintf("EVAL-%02d", i+1), SN: c.SN, Model: dev.Model,
+			CaseNo: caseNo, SN: c.SN, Model: dev.Model,
 			Locale: "en-US", Description: c.Description,
+			FaultCodeCandidates: intake.FaultCodeCandidates,
 		}
 
 		start := time.Now()
@@ -115,6 +135,8 @@ func main() {
 			evalCase: c, got: diag.FaultCode, confidence: diag.Confidence,
 			needsHuman: diag.NeedsHuman, degraded: diag.Degraded,
 			latency: elapsed, usage: diag.Usage, err: err,
+			skillName: diag.SkillName, skillVersion: diag.SkillVersion,
+			adherence: diag.Adherence, skillMatched: diag.SkillName != defaultSkillName,
 		}
 		results = append(results, r)
 		printRow(len(results), r)
@@ -153,14 +175,16 @@ func printRow(i int, r result) {
 	} else if r.got != r.Want {
 		mark = "MISS"
 	}
-	fmt.Printf("%s %2d  %-16s → %-16s (期望 %-16s) conf=%.2f %5.1fs %5dtok\n",
-		mark, i, truncate(r.Description, 16), orDash(r.got), r.Want,
-		r.confidence, r.latency.Seconds(), r.usage.Total())
+	fmt.Printf("%s %2d  %-16s → %-16s conf=%.2f 遵循=%.0f%% %5.1fs %5dtok  %s\n",
+		mark, i, truncate(r.Description, 16), orDash(r.got),
+		r.confidence, r.adherence*100, r.latency.Seconds(), r.usage.Total(), r.skillName)
 }
 
 func report(results []result) {
 	var (
 		hit, total, human, degraded int
+		matched                     int
+		adherenceSum                float64
 		latencies                   []time.Duration
 		inTok, outTok               int
 		perClass                    = map[string][2]int{} // [正确, 总数]
@@ -182,6 +206,10 @@ func report(results []result) {
 		latencies = append(latencies, r.latency)
 		inTok += r.usage.PromptTokens
 		outTok += r.usage.CompletionTokens
+		adherenceSum += r.adherence
+		if r.skillMatched {
+			matched++
+		}
 		perClass[r.Want] = pc
 	}
 
@@ -192,6 +220,9 @@ func report(results []result) {
 	fmt.Printf("top-1 准确率      : %d/%d = %.1f%%\n", hit, total, pct(hit, total))
 	fmt.Printf("转人工率          : %d/%d = %.1f%%（阈值 0.85）\n", human, total, pct(human, total))
 	fmt.Printf("降级率            : %d/%d = %.1f%%\n", degraded, total, pct(degraded, total))
+	fmt.Printf("技能覆盖率        : %d/%d = %.1f%%（命中专属技能，而非兜底）\n", matched, total, pct(matched, total))
+	fmt.Printf("平均步骤遵循率    : %.1f%%（模型自报 checked_nodes 与技能步骤的集合比对）\n",
+		adherenceSum/float64(total)*100)
 	fmt.Printf("延迟              : p50 %.1fs / p95 %.1fs（3 采样并发）\n",
 		pctDur(latencies, 0.50).Seconds(), pctDur(latencies, 0.95).Seconds())
 

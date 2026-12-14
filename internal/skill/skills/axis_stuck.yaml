@@ -1,0 +1,19 @@
+name: 运动轴卡顿排查
+version: 2
+match:
+  fault_codes: [AXIS_STUCK]
+steps:
+  - id: read_telemetry
+    tool: device.logs
+    expect: 读错误码确认是哪个轴报警
+  - id: belt
+    kind: user
+    expect: 同步带是否过松、打滑或磨断（需用户检查）
+  - id: stepper
+    kind: user
+    expect: 电机是否堵转、有无异响（需用户听诊）
+  - id: rail
+    kind: user
+    expect: 导轨是否有异物卡阻、润滑是否失效（需用户检查）
+min_evidence: 2
+min_adherence: 0.8
