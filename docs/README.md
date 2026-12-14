@@ -20,10 +20,11 @@
 | [TD-008](tech-debt/TD-008-recall-no-measurable-gain.md) | 情景记忆召回无收益，成本 +17.5% | — | 待决策 | 负向结论也要记录：没有证据的优化不该默认开启 |
 | [TD-009](tech-debt/TD-009-gitignore-bare-patterns.md) | `.gitignore` 裸模式误伤 `cmd/` 目录 | P2 | 已关闭 | 忽略规则要锚定根目录，否则会吞掉同名目录 |
 | [TD-010](tech-debt/TD-010-cost-ledger-silently-lost-rows.md) | 成本台账静默丢数据（并发写 SQLite + 忽略错误） | P1 | 已关闭 | 可观测性设施本身也要被验证，`_ =` 会让失败无声 |
+| [TD-011](tech-debt/TD-011-eval-cost-ignored-cache.md) | 评测的成本算法漏掉缓存折扣，与台账口径分叉 | P1 | 已关闭 | 同一指标只能有一处算法；数字过于一致是可疑信号 |
 
 ## 统计
 
-- 已关闭：9
+- 已关闭：10
 - 待决策：1
 - 其中由**跑起来才暴露**的：TD-002、TD-003、TD-004、TD-005、TD-006、TD-007（6 条）
 - 其中由**单元测试发现**的：TD-006（两条子问题）

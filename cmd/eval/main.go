@@ -26,6 +26,7 @@ import (
 
 	"xtool/agent-mvp/internal/activity"
 	"xtool/agent-mvp/internal/agent"
+	"xtool/agent-mvp/internal/cost"
 	"xtool/agent-mvp/internal/llm"
 	"xtool/agent-mvp/internal/memory"
 	"xtool/agent-mvp/internal/model"
@@ -41,12 +42,8 @@ type evalCase struct {
 	Want        string `json:"want"`
 }
 
-// 单价【假设】：主流中高档模型的公开价量级，随供应商浮动。
-// 换成实际 provider 的价目后，成本那一列才有绝对意义。
-const (
-	priceInPerM  = 0.40 // $/百万 输入 token（qwen-plus 量级）
-	priceOutPerM = 1.20 // $/百万 输出 token
-)
+// 计价统一走 internal/cost，避免"评测一套算法、台账一套算法"——
+// 两处算法一旦分叉，成本数字就不可信了（缓存折扣就是这么被漏掉的）。
 
 type result struct {
 	evalCase
@@ -221,8 +218,9 @@ func report(results []result, ctxBudget int) {
 		hit, total, human, degraded int
 		matched, compressed         int
 		adherenceSum                float64
+		sum                         cost.Sum
 		latencies                   []time.Duration
-		inTok, outTok               int
+		inTok, outTok, cachedTok    int
 		perClass                    = map[string][2]int{} // [正确, 总数]
 	)
 	for _, r := range results {
@@ -242,6 +240,12 @@ func report(results []result, ctxBudget int) {
 		latencies = append(latencies, r.latency)
 		inTok += r.usage.PromptTokens
 		outTok += r.usage.CompletionTokens
+		cachedTok += r.usage.CachedTokens
+		sum.Add(cost.Entry{
+			Prompt:   r.usage.PromptTokens,
+			Complete: r.usage.CompletionTokens,
+			Cached:   r.usage.CachedTokens,
+		}, cost.DefaultPrices)
 		adherenceSum += r.adherence
 		if r.skillMatched {
 			matched++
@@ -268,10 +272,16 @@ func report(results []result, ctxBudget int) {
 		pctDur(latencies, 0.50).Seconds(), pctDur(latencies, 0.95).Seconds())
 
 	avgIn, avgOut := inTok/total, outTok/total
-	cost := float64(inTok)/1e6*priceInPerM + float64(outTok)/1e6*priceOutPerM
 	fmt.Printf("token             : 平均 %d in / %d out，合计 %d\n", avgIn, avgOut, inTok+outTok)
-	fmt.Printf("成本              : 单次 $%.5f，全部 %d 次 $%.4f（按 $%.2f/M in、$%.2f/M out 估算）\n",
-		cost/float64(total), total, cost, priceInPerM, priceOutPerM)
+	fmt.Printf("成本              : 单次 $%.5f，全部 %d 次 $%.4f（$%.2f/M in、$%.2f/M cached、$%.2f/M out）\n",
+		sum.Cost/float64(total), total, sum.Cost,
+		cost.DefaultPrices.InPerM, cost.DefaultPrices.CachedPerM, cost.DefaultPrices.OutPerM)
+	cacheRate := 0.0
+	if inTok > 0 {
+		cacheRate = float64(cachedTok) / float64(inTok) * 100
+	}
+	fmt.Printf("缓存命中          : %d/%d = %.1f%% 输入 token（Prompt cache）\n",
+		cachedTok, inTok, cacheRate)
 
 	fmt.Println()
 	fmt.Println("分类准确率：")

@@ -90,6 +90,10 @@ type Client struct {
 	APIKey  string
 	Model   string
 	HTTP    *http.Client
+	// SupportCacheControl 决定是否给 system 段打 cache_control 标记。
+	// 实测（qwen-plus）：显式标记后第 2 次请求即命中 99% 前缀，
+	// 不标记则要等第 3 次且只命中 92%。
+	SupportCacheControl bool
 }
 
 // NewClientFromEnv 从环境变量构造。缺少 key 时返回 nil，调用方据此进入离线模式。
@@ -104,16 +108,17 @@ func NewClientFromEnv() *Client {
 		return nil
 	}
 	return &Client{
-		BaseURL: strings.TrimRight(base, "/"),
-		APIKey:  key,
-		Model:   model,
-		HTTP:    &http.Client{Timeout: 60 * time.Second},
+		BaseURL:             strings.TrimRight(base, "/"),
+		APIKey:              key,
+		Model:               model,
+		HTTP:                &http.Client{Timeout: 60 * time.Second},
+		SupportCacheControl: cacheControlEnabled(base),
 	}
 }
 
 type wireMessage struct {
 	Role       string         `json:"role"`
-	Content    string         `json:"content"`
+	Content    any            `json:"content"` // string 或 block 数组（显式缓存时需要）
 	ToolCalls  []wireToolCall `json:"tool_calls,omitempty"`
 	ToolCallID string         `json:"tool_call_id,omitempty"`
 	Name       string         `json:"name,omitempty"`
@@ -178,6 +183,15 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 	wr := wireRequest{Model: model, Temperature: req.Temperature}
 	for _, m := range req.Messages {
 		wm := wireMessage{Role: m.Role, Content: m.Content, ToolCallID: m.ToolCallID, Name: m.Name}
+		// 稳定前缀打上 cache_control：system 段在一次工单的多次调用里完全一致，
+		// 是唯一值得缓存的部分。user 段含工单快照，也会重复但优先级低。
+		if c.SupportCacheControl && m.Role == RoleSystem && m.Content != "" && len(m.ToolCalls) == 0 {
+			wm.Content = []map[string]any{{
+				"type":          "text",
+				"text":          m.Content,
+				"cache_control": map[string]any{"type": "ephemeral"},
+			}}
+		}
 		for _, tc := range m.ToolCalls {
 			var w wireToolCall
 			w.ID = tc.ID
@@ -255,6 +269,19 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 		})
 	}
 	return out, nil
+}
+
+// cacheControlEnabled 判断是否对当前 provider 启用显式缓存。
+// DashScope 的 OpenAI 兼容模式支持 cache_control；其他 provider 走隐式缓存，
+// 传这个字段可能被拒，所以默认关闭。可用 PROMPT_CACHE=on/off 覆盖。
+func cacheControlEnabled(base string) bool {
+	switch strings.ToLower(os.Getenv("PROMPT_CACHE")) {
+	case "on":
+		return true
+	case "off":
+		return false
+	}
+	return strings.Contains(strings.ToLower(base), "dashscope")
 }
 
 func truncate(s string, n int) string {
