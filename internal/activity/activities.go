@@ -32,6 +32,8 @@ type Deps struct {
 	LLM      llm.Completer // 为 nil 时自动走离线桩
 	Log      *slog.Logger
 	MockMode bool
+	// ContextBudget 是单次模型请求的上下文预算（token），0 表示用默认值。
+	ContextBudget int
 }
 
 var d Deps
@@ -91,12 +93,14 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 	// 避免幂等结果缓存在并发下互相串。
 	const sampleN = 3
 	type sampleOut struct {
-		diag     model.DiagnosisResult
-		raw      []byte
-		degraded bool
-		reason   string
-		err      error
-		usage    model.TokenUsage
+		diag       model.DiagnosisResult
+		raw        []byte
+		degraded   bool
+		reason     string
+		err        error
+		usage      model.TokenUsage
+		compressed bool
+		ctxTokens  int
 	}
 	outs := make([]sampleOut, sampleN)
 
@@ -116,10 +120,14 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 				completer = mockCompleter(dev)
 			}
 
+			spec := agent.DefaultSpec("diagnosis")
+			if d.ContextBudget > 0 {
+				spec.ContextBudget = d.ContextBudget
+			}
 			runner := &agent.Runner{
 				Completer:    completer,
 				Gateway:      gw,
-				Spec:         agent.DefaultSpec("diagnosis"),
+				Spec:         spec,
 				SystemPrompt: agent.DiagnosisSystemPrompt,
 				OutputSchema: agent.DiagnosisSchema,
 				Log:          d.Log,
@@ -139,12 +147,18 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 				outs[i] = sampleOut{degraded: true, reason: "parse_failed"}
 				return
 			}
+			if out.ContextCompressed {
+				logWarn("context_compressed", "case", s.CaseNo,
+					"dropped_turns", out.CompressedTurns, "tokens", out.ContextTokens)
+			}
 			outs[i] = sampleOut{
 				diag: diag, raw: out.Structured,
 				usage: model.TokenUsage{
 					PromptTokens:     out.Usage.PromptTokens,
 					CompletionTokens: out.Usage.CompletionTokens,
 				},
+				compressed: out.ContextCompressed,
+				ctxTokens:  out.ContextTokens,
 			}
 		}(i)
 	}
@@ -154,9 +168,17 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 	var samples []string
 	var lastRaw []byte
 	var usage model.TokenUsage
+	ctxCompressed := false
+	ctxTokens := 0
 	for _, o := range outs {
 		usage.PromptTokens += o.usage.PromptTokens
 		usage.CompletionTokens += o.usage.CompletionTokens
+		if o.compressed {
+			ctxCompressed = true
+		}
+		if o.ctxTokens > ctxTokens {
+			ctxTokens = o.ctxTokens
+		}
 		if o.degraded || o.err != nil {
 			continue
 		}
@@ -210,6 +232,8 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 	diag.MissingSteps = rep.Missing
 	diag.PendingSteps = rep.PendingUser
 	diag.Usage = usage
+	diag.ContextCompressed = ctxCompressed
+	diag.ContextTokens = ctxTokens
 
 	// 三道闸门：置信度低、故障码不在目录、或技能基本没执行
 	diag.NeedsHuman = diag.Confidence < 0.85 || !known || rep.Adherence < sk.MinAdherenceOrDefault()

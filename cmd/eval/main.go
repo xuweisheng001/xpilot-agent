@@ -22,7 +22,10 @@ import (
 	"sort"
 	"time"
 
+	"strconv"
+
 	"xtool/agent-mvp/internal/activity"
+	"xtool/agent-mvp/internal/agent"
 	"xtool/agent-mvp/internal/llm"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/rules"
@@ -46,17 +49,18 @@ const (
 
 type result struct {
 	evalCase
-	got          string
-	confidence   float64
-	needsHuman   bool
-	degraded     bool
-	latency      time.Duration
-	usage        model.TokenUsage
-	skillName    string
-	skillVersion int
-	adherence    float64
-	skillMatched bool // 命中的是专属技能还是兜底技能
-	err          error
+	got           string
+	confidence    float64
+	needsHuman    bool
+	degraded      bool
+	latency       time.Duration
+	usage         model.TokenUsage
+	skillName     string
+	skillVersion  int
+	adherence     float64
+	skillMatched  bool // 命中的是专属技能还是兜底技能
+	ctxCompressed bool
+	err           error
 }
 
 func main() {
@@ -81,6 +85,14 @@ func main() {
 	check(err)
 	defaultSkillName := skills.Default().Name
 
+	// 上下文预算：与 agent.DefaultSpec 保持一致，可用 CTX_BUDGET 覆盖
+	ctxBudget := agent.DefaultSpec("eval").ContextBudget
+	if v := os.Getenv("CTX_BUDGET"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			ctxBudget = n
+		}
+	}
+
 	var completer llm.Completer
 	useMock := *mock
 	if !useMock {
@@ -97,7 +109,8 @@ func main() {
 	}
 
 	activity.Init(activity.Deps{
-		Store: st, Rules: engine, Skills: skills, LLM: completer, Log: log, MockMode: useMock,
+		Store: st, Rules: engine, Skills: skills, LLM: completer, Log: log,
+		MockMode: useMock, ContextBudget: ctxBudget,
 	})
 
 	cases, err := loadCases(*file)
@@ -137,12 +150,13 @@ func main() {
 			latency: elapsed, usage: diag.Usage, err: err,
 			skillName: diag.SkillName, skillVersion: diag.SkillVersion,
 			adherence: diag.Adherence, skillMatched: diag.SkillName != defaultSkillName,
+			ctxCompressed: diag.ContextCompressed,
 		}
 		results = append(results, r)
 		printRow(len(results), r)
 	}
 
-	report(results)
+	report(results, ctxBudget)
 }
 
 func loadCases(path string) ([]evalCase, error) {
@@ -180,10 +194,10 @@ func printRow(i int, r result) {
 		r.confidence, r.adherence*100, r.latency.Seconds(), r.usage.Total(), r.skillName)
 }
 
-func report(results []result) {
+func report(results []result, ctxBudget int) {
 	var (
 		hit, total, human, degraded int
-		matched                     int
+		matched, compressed         int
 		adherenceSum                float64
 		latencies                   []time.Duration
 		inTok, outTok               int
@@ -210,6 +224,9 @@ func report(results []result) {
 		if r.skillMatched {
 			matched++
 		}
+		if r.ctxCompressed {
+			compressed++
+		}
 		perClass[r.Want] = pc
 	}
 
@@ -223,6 +240,8 @@ func report(results []result) {
 	fmt.Printf("技能覆盖率        : %d/%d = %.1f%%（命中专属技能，而非兜底）\n", matched, total, pct(matched, total))
 	fmt.Printf("平均步骤遵循率    : %.1f%%（模型自报 checked_nodes 与技能步骤的集合比对）\n",
 		adherenceSum/float64(total)*100)
+	fmt.Printf("上下文压缩        : %d/%d 次触发（预算 %d token；可用 CTX_BUDGET 调整）\n",
+		compressed, total, ctxBudget)
 	fmt.Printf("延迟              : p50 %.1fs / p95 %.1fs（3 采样并发）\n",
 		pctDur(latencies, 0.50).Seconds(), pctDur(latencies, 0.95).Seconds())
 

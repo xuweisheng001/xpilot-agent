@@ -4,6 +4,7 @@ package app
 import (
 	"log/slog"
 	"os"
+	"strconv"
 
 	"xtool/agent-mvp/internal/activity"
 	"xtool/agent-mvp/internal/llm"
@@ -56,13 +57,22 @@ func Setup(log *slog.Logger, dbPath string) (*Env, error) {
 		log.Warn("model gateway: 离线桩（未配置 LLM_BASE_URL/LLM_MODEL，或 LLM_MOCK=1）")
 	}
 
+	ctxBudget := 0
+	if v := os.Getenv("CTX_BUDGET"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			ctxBudget = n
+			log.Info("context budget", "tokens", n)
+		}
+	}
+
 	activity.Init(activity.Deps{
-		Store:    st,
-		Rules:    engine,
-		Skills:   skills,
-		LLM:      completer,
-		Log:      log,
-		MockMode: mock,
+		Store:         st,
+		Rules:         engine,
+		Skills:        skills,
+		ContextBudget: ctxBudget,
+		LLM:           completer,
+		Log:           log,
+		MockMode:      mock,
 	})
 
 	return &Env{Store: st, Rules: engine, Log: log, Mock: mock, Close: func() { _ = st.Close() }}, nil

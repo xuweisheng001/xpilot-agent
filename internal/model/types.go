@@ -160,6 +160,9 @@ type DiagnosisResult struct {
 	Adherence    float64
 	MissingSteps []string // 漏掉的自动核查步骤
 	PendingSteps []string // 尚未向用户确认的步骤
+	// 上下文装配情况，用于观测压缩是否发生
+	ContextCompressed bool
+	ContextTokens     int
 }
 
 // PrecheckResult 是备件预检的结构化产出。
