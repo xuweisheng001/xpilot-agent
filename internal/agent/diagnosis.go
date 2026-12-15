@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"xtool/agent-mvp/internal/model"
+	"xtool/agent-mvp/internal/redact"
 )
 
 // BuildDiagnosisPrompt 拼装 user 段（业务对象快照 + 本次匹配到的排查技能）。
@@ -19,7 +20,7 @@ func BuildDiagnosisPrompt(s model.Snapshot, skillBlock, memoryBlock string) stri
 	fmt.Fprintf(&b, "- sn: %s\n", s.SN)
 	fmt.Fprintf(&b, "- model: %s\n", s.Model)
 	fmt.Fprintf(&b, "- locale: %s\n", s.Locale)
-	fmt.Fprintf(&b, "- description: %s\n", s.Description)
+	fmt.Fprintf(&b, "- description: %s\n", redact.Redact(s.Description))
 	if len(s.Attachments) > 0 {
 		fmt.Fprintf(&b, "- attachments: %s\n", strings.Join(s.Attachments, ", "))
 	}

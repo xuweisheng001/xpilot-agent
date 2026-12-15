@@ -277,6 +277,51 @@ func (s *Store) CostEntries() ([]cost.Entry, error) {
 	return out, rows.Err()
 }
 
+// AuditEntry 是一条审计记录。
+type AuditEntry struct {
+	Actor    string // 谁（角色 + token 前缀，不存完整 token）
+	Action   string // 做了什么，如 workorder.create
+	Resource string // 对象，如 case_no
+	Result   string // ok / denied / error
+	Meta     string // 附加上下文（JSON 或摘要）
+	AtTS     int64
+}
+
+// AddAudit 写一条审计记录。
+func (s *Store) AddAudit(e AuditEntry) error {
+	if e.AtTS == 0 {
+		e.AtTS = time.Now().Unix()
+	}
+	_, err := s.exec(
+		`INSERT INTO audit_log(actor,action,resource,result,meta,at_ts) VALUES(?,?,?,?,?,?)`,
+		e.Actor, e.Action, e.Resource, e.Result, e.Meta, e.AtTS)
+	return err
+}
+
+// ListAudits 按时间倒序读出最近 limit 条审计记录。
+func (s *Store) ListAudits(limit int) ([]AuditEntry, error) {
+	if limit <= 0 {
+		limit = 100
+	}
+	rows, err := s.query(
+		`SELECT actor,action,resource,result,COALESCE(meta,''),at_ts
+		 FROM audit_log ORDER BY id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []AuditEntry
+	for rows.Next() {
+		var e AuditEntry
+		if err := rows.Scan(&e.Actor, &e.Action, &e.Resource, &e.Result, &e.Meta, &e.AtTS); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // CaseMemory 是一条沉淀下来的历史工单（情景记忆）。
 type CaseMemory struct {
 	CaseNo      string

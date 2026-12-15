@@ -426,3 +426,70 @@ func TestMetricsEndpoint(t *testing.T) {
 		t.Fatal("输出应包含 Prometheus 类型注释")
 	}
 }
+
+// RBAC：viewer 只能读，operator 能写，admin 才能看审计。
+func TestRBAC(t *testing.T) {
+	t.Setenv("API_TOKENS", "tok-v:viewer,tok-o:operator,tok-a:admin")
+	t.Setenv("API_TOKEN", "")
+
+	h := withAuth(discardLog(), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	cases := []struct {
+		name, method, path, token string
+		want                      int
+	}{
+		{"viewer 读工单", "GET", "/workorders/C1", "tok-v", 200},
+		{"viewer 建单", "POST", "/workorders", "tok-v", 403},
+		{"operator 建单", "POST", "/workorders", "tok-o", 200},
+		{"operator 看审计", "GET", "/audit", "tok-o", 403},
+		{"admin 看审计", "GET", "/audit", "tok-a", 200},
+		{"无 token", "GET", "/workorders/C1", "", 401},
+		{"healthz 免鉴权", "GET", "/healthz", "", 200},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(tc.method, tc.path, nil)
+			if tc.token != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.token)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("期望 %d，实际 %d", tc.want, rec.Code)
+			}
+		})
+	}
+}
+
+type fakeAuditor struct{ entries []store.AuditEntry }
+
+func (f *fakeAuditor) AddAudit(e store.AuditEntry) error {
+	f.entries = append(f.entries, e)
+	return nil
+}
+
+func TestAuditWrittenOnCreate(t *testing.T) {
+	fa := &fakeAuditor{}
+	old := auditOut
+	auditOut = fa
+	defer func() { auditOut = old }()
+
+	wf := &fakeWF{}
+	req := httptest.NewRequest("POST", "/workorders",
+		strings.NewReader(`{"sn":"SN-M1-0001","description":"laser no output"}`))
+	rec := httptest.NewRecorder()
+	startHandler(wf)(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("期望 200，实际 %d", rec.Code)
+	}
+	if len(fa.entries) != 1 {
+		t.Fatalf("应写 1 条审计，实际 %d", len(fa.entries))
+	}
+	e := fa.entries[0]
+	if e.Action != "workorder.create" || e.Result != "ok" || !strings.Contains(e.Meta, "SN-M1-0001") {
+		t.Fatalf("审计内容不对: %+v", e)
+	}
+}

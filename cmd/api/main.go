@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 	"go.temporal.io/sdk/converter"
 
 	"xtool/agent-mvp/internal/app"
+	"xtool/agent-mvp/internal/auth"
 	"xtool/agent-mvp/internal/httpmw"
 	"xtool/agent-mvp/internal/metrics"
 	"xtool/agent-mvp/internal/model"
@@ -52,6 +54,8 @@ func main() {
 	// 健康检查与指标不鉴权：容器探针与 Prometheus 抓取需要能匿名访问
 	mux.HandleFunc("GET /healthz", healthzHandler(env.Store))
 	mux.HandleFunc("GET /metrics", metricsHandler(m))
+	mux.HandleFunc("GET /audit", auditListHandler(env.Store))
+	auditOut = env.Store
 	mux.HandleFunc("POST /ask", askHandler(env.Store, env.Rules))
 	mux.HandleFunc("POST /workorders", startHandler(c))
 	mux.HandleFunc("GET /workorders/{no}", queryHandler(c))
@@ -101,6 +105,18 @@ func main() {
 	}
 }
 
+// auditListHandler 返回最近的审计记录（仅 admin 可访问，见 requiredRole）。
+func auditListHandler(st *store.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		rows, err := st.ListAudits(100)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		writeJSON(w, rows)
+	}
+}
+
 // metricsHandler 以 Prometheus 文本格式输出指标。
 func metricsHandler(m *metrics.Metrics) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -120,26 +136,83 @@ func healthzHandler(st *store.Store) http.HandlerFunc {
 	}
 }
 
-// withAuth 给所有业务端点加 Bearer 鉴权。
+// withAuth 是 RBAC 鉴权：按角色控制读写。
 //
-// 没有配置 API_TOKEN 时放行（本地开发），但会打一条 WARN——
-// 因为"忘了配 token 就上公网"是这类 demo 服务最常见的事故。
+// 配置 API_TOKENS="token:role,..."；兼容旧的 API_TOKEN（视为 admin）。
+// 没有配置任何 token 时放行（本地开发），但打 WARN。
 func withAuth(log *slog.Logger, next http.Handler) http.Handler {
-	token := os.Getenv("API_TOKEN")
-	if token == "" {
-		log.Warn("API_TOKEN 未设置：接口处于无鉴权状态，不要暴露到公网")
+	pol := auth.FromEnv(os.Getenv)
+	if !pol.Enabled() {
+		log.Warn("未设置 API_TOKEN / API_TOKENS：接口处于无鉴权状态，不要暴露到公网")
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 健康检查与指标免鉴权
 		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if r.Header.Get("Authorization") != "Bearer "+token {
+		role, tok, ok := pol.Authenticate(r)
+		if !ok {
+			audit(r, "", "auth", r.URL.Path, "denied", "")
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
-		next.ServeHTTP(w, r)
+		need := requiredRole(r.Method, r.URL.Path)
+		if !auth.Allow(role, need) {
+			audit(r, actorOf(role, tok), "auth", r.URL.Path, "forbidden", "")
+			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), actorKey{}, actorOf(role, tok))))
+	})
+}
+
+type actorKey struct{}
+
+// actorOf 把角色和 token 前缀拼成审计主体的名字——不存完整 token。
+func actorOf(role auth.Role, tok string) string {
+	if len(tok) > 4 {
+		tok = tok[:4]
+	}
+	return string(role) + ":" + tok
+}
+
+func actorFrom(r *http.Request) string {
+	if v, ok := r.Context().Value(actorKey{}).(string); ok {
+		return v
+	}
+	return "anonymous"
+}
+
+// requiredRole 按方法/路径给出最低角色。
+func requiredRole(method, path string) auth.Role {
+	switch {
+	case strings.HasPrefix(path, "/audit"):
+		return auth.RoleAdmin
+	case method == http.MethodGet:
+		return auth.RoleViewer
+	default:
+		return auth.RoleOperator
+	}
+}
+
+// auditor 是审计写入的最小接口（*store.Store 实现）。nil 时静默跳过。
+type auditor interface {
+	AddAudit(store.AuditEntry) error
+}
+
+var auditOut auditor
+
+func audit(r *http.Request, actor, action, resource, result, meta string) {
+	if auditOut == nil {
+		return
+	}
+	if actor == "" {
+		actor = actorFrom(r)
+	}
+	_ = auditOut.AddAudit(store.AuditEntry{
+		Actor: actor, Action: action, Resource: resource, Result: result, Meta: meta,
 	})
 }
 
@@ -215,6 +288,7 @@ func startHandler(c workflowAPI) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		audit(r, "", "workorder.create", caseNo, "ok", "sn="+req.SN)
 		writeJSON(w, map[string]any{"case_no": caseNo, "workflow_id": we.GetID()})
 	}
 }
@@ -261,9 +335,11 @@ func signalHandler(c workflowAPI) http.HandlerFunc {
 		}
 
 		if err := c.SignalWorkflow(r.Context(), "wo:"+no, "", name, payload); err != nil {
+			audit(r, "", "signal."+name, no, "error", err.Error())
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
 		}
+		audit(r, "", "signal."+name, no, "ok", "")
 		writeJSON(w, map[string]any{"ok": true})
 	}
 }
