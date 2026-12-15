@@ -60,6 +60,7 @@
 | [DRILL.md](DRILL.md) | 6 个故障演练场景（注入方式 + 预期行为 + 对应测试） |
 | [CAPACITY.md](CAPACITY.md) | 压测基线、瓶颈分析、扩容路径 |
 | [EVAL.md](EVAL.md) | 评测集格式/标注规则、指标口径、`make eval-gate` 门禁、结果入档 |
+| [INTERVIEW.md](INTERVIEW.md) | 面试数字卡：关键指标、三个深挖故事、高频追问、已知局限、演示路径 |
 
 ## 生产化八个维度（执行记录）
 

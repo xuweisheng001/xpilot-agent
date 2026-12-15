@@ -180,7 +180,7 @@ func main() {
 		printRow(len(results), r)
 	}
 
-	acc := report(results, ctxBudget)
+	acc := report(results, ctxBudget, modelName)
 	passed := *minAcc <= 0 || acc >= *minAcc
 	if *out != "" {
 		rep := buildReport(results, acc, *minAcc, passed, modelName, useMock, *file)
@@ -199,18 +199,23 @@ func main() {
 // evalReport 是入档的评测结果（JSON）。与上一次结果对比可以看出改了 prompt /
 // 模型 / 技能之后指标往哪走了。
 type evalReport struct {
-	At          string           `json:"at"`
-	Model       string           `json:"model"`
-	Mock        bool             `json:"mock"`
-	CasesFile   string           `json:"cases_file"`
-	Total       int              `json:"total"`
-	Hit         int              `json:"hit"`
-	Accuracy    float64          `json:"accuracy"`
-	HumanRate   float64          `json:"human_rate"`
-	Degraded    int              `json:"degraded"`
-	MinAccuracy float64          `json:"min_accuracy"`
-	Passed      bool             `json:"passed"`
-	Results     []evalCaseResult `json:"results"`
+	At           string           `json:"at"`
+	Model        string           `json:"model"`
+	Mock         bool             `json:"mock"`
+	CasesFile    string           `json:"cases_file"`
+	Total        int              `json:"total"`
+	Hit          int              `json:"hit"`
+	Accuracy     float64          `json:"accuracy"`
+	HumanRate    float64          `json:"human_rate"`
+	Degraded     int              `json:"degraded"`
+	MinAccuracy  float64          `json:"min_accuracy"`
+	Passed       bool             `json:"passed"`
+	CostUSD      float64          `json:"cost_usd"`
+	PromptTokens int              `json:"prompt_tokens"`
+	CompleteToks int              `json:"completion_tokens"`
+	CachedTokens int              `json:"cached_tokens"`
+	CacheRate    float64          `json:"cache_rate"`
+	Results      []evalCaseResult `json:"results"`
 }
 
 type evalCaseResult struct {
@@ -242,7 +247,16 @@ func buildReport(results []result, acc, minAcc float64, passed bool, model strin
 		MinAccuracy: minAcc,
 		Passed:      passed,
 	}
+	price := cost.PriceFor(model)
+	var sum cost.Sum
 	for _, r := range results {
+		sum.Add(cost.Entry{
+			Model: model, Prompt: r.usage.PromptTokens,
+			Complete: r.usage.CompletionTokens, Cached: r.usage.CachedTokens,
+		}, price)
+		rep.PromptTokens += r.usage.PromptTokens
+		rep.CompleteToks += r.usage.CompletionTokens
+		rep.CachedTokens += r.usage.CachedTokens
 		correct := r.err == nil && r.got == r.Want
 		if correct {
 			rep.Hit++
@@ -267,6 +281,10 @@ func buildReport(results []result, acc, minAcc float64, passed bool, model strin
 	}
 	if rep.Total > 0 {
 		rep.HumanRate = float64(rep.HumanRate) / float64(rep.Total)
+	}
+	rep.CostUSD = sum.Cost
+	if rep.PromptTokens > 0 {
+		rep.CacheRate = float64(rep.CachedTokens) / float64(rep.PromptTokens)
 	}
 	return rep
 }
@@ -320,7 +338,8 @@ func printRow(i int, r result) {
 		r.confidence, r.adherence*100, r.latency.Seconds(), r.usage.Total(), r.skillName)
 }
 
-func report(results []result, ctxBudget int) float64 {
+func report(results []result, ctxBudget int, model string) float64 {
+	price := cost.PriceFor(model)
 	var (
 		hit, total, human, degraded int
 		matched, compressed         int
@@ -349,10 +368,11 @@ func report(results []result, ctxBudget int) float64 {
 		outTok += r.usage.CompletionTokens
 		cachedTok += r.usage.CachedTokens
 		sum.Add(cost.Entry{
+			Model:    model,
 			Prompt:   r.usage.PromptTokens,
 			Complete: r.usage.CompletionTokens,
 			Cached:   r.usage.CachedTokens,
-		}, cost.DefaultPrices)
+		}, price)
 		adherenceSum += r.adherence
 		if r.skillMatched {
 			matched++
@@ -380,9 +400,9 @@ func report(results []result, ctxBudget int) float64 {
 
 	avgIn, avgOut := inTok/total, outTok/total
 	fmt.Printf("token             : 平均 %d in / %d out，合计 %d\n", avgIn, avgOut, inTok+outTok)
-	fmt.Printf("成本              : 单次 $%.5f，全部 %d 次 $%.4f（$%.2f/M in、$%.2f/M cached、$%.2f/M out）\n",
+	fmt.Printf("成本              : 单次 $%.5f，全部 %d 次 $%.4f（%s 价目 $%.2f/M in、$%.2f/M cached、$%.2f/M out）\n",
 		sum.Cost/float64(total), total, sum.Cost,
-		cost.DefaultPrices.InPerM, cost.DefaultPrices.CachedPerM, cost.DefaultPrices.OutPerM)
+		model, price.InPerM, price.CachedPerM, price.OutPerM)
 	cacheRate := 0.0
 	if inTok > 0 {
 		cacheRate = float64(cachedTok) / float64(inTok) * 100
