@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"go.temporal.io/sdk/converter"
 
 	"xtool/agent-mvp/internal/app"
+	"xtool/agent-mvp/internal/httpmw"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/router"
 	"xtool/agent-mvp/internal/rules"
@@ -52,6 +54,14 @@ func main() {
 	mux.HandleFunc("POST /workorders/{no}/signals/{name}", signalHandler(c))
 
 	handler := withAuth(log, mux)
+	if rl := httpmw.EnvRateLimiter(os.Getenv); rl != nil {
+		handler = rl.Middleware(handler)
+		log.Info("rate limiter enabled", "rps", os.Getenv("RATE_LIMIT_RPS"), "burst", os.Getenv("RATE_LIMIT_BURST"))
+	}
+	if d := timeoutFromEnv(); d > 0 {
+		handler = httpmw.Timeout(handler, d)
+		log.Info("request timeout enabled", "seconds", d.Seconds())
+	}
 
 	addr := os.Getenv("API_ADDR")
 	if addr == "" {
@@ -242,6 +252,19 @@ func signalHandler(c workflowAPI) http.HandlerFunc {
 		}
 		writeJSON(w, map[string]any{"ok": true})
 	}
+}
+
+// timeoutFromEnv 读 REQUEST_TIMEOUT_S，未设置时默认 30s。
+func timeoutFromEnv() time.Duration {
+	if v := os.Getenv("REQUEST_TIMEOUT_S"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			if n <= 0 {
+				return 0 // 显式关闭
+			}
+			return time.Duration(n) * time.Second
+		}
+	}
+	return 30 * time.Second
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

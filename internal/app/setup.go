@@ -92,6 +92,14 @@ func Setup(log *slog.Logger) (*Env, error) {
 	if mock {
 		log.Warn("model gateway: 离线桩（未配置 LLM_BASE_URL/LLM_MODEL，或 LLM_MOCK=1）")
 	}
+	if completer != nil {
+		threshold, _ := strconv.Atoi(os.Getenv("LLM_BREAKER_FAILURES"))
+		cooldownS, _ := strconv.Atoi(os.Getenv("LLM_BREAKER_COOLDOWN_S"))
+		if threshold > 0 {
+			completer = llm.NewBreaker(completer, threshold, time.Duration(cooldownS)*time.Second)
+			log.Info("llm circuit breaker enabled", "threshold", threshold, "cooldown_s", cooldownS)
+		}
+	}
 
 	// 情景记忆：表为空时用内置历史案例播种，然后建内存索引。
 	mem, err := buildMemory(st, log)
