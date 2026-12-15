@@ -92,6 +92,13 @@ func Setup(log *slog.Logger) (*Env, error) {
 	if mock {
 		log.Warn("model gateway: 离线桩（未配置 LLM_BASE_URL/LLM_MODEL，或 LLM_MOCK=1）")
 	}
+	// 降级链：主模型失败时自动换 LLM_FALLBACK_MODEL（通常是更便宜的型号）
+	if c, ok := completer.(*llm.Client); ok {
+		if fb := os.Getenv("LLM_FALLBACK_MODEL"); fb != "" && fb != c.Model {
+			completer = llm.NewFallback(c, c.WithModel(fb))
+			log.Info("llm fallback chain enabled", "primary", c.Model, "fallback", fb)
+		}
+	}
 	if completer != nil {
 		threshold, _ := strconv.Atoi(os.Getenv("LLM_BREAKER_FAILURES"))
 		cooldownS, _ := strconv.Atoi(os.Getenv("LLM_BREAKER_COOLDOWN_S"))

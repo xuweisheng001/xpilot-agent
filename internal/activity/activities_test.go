@@ -6,6 +6,7 @@ package activity
 // Deps.LLM 本来就是 llm.Completer 接口，所以注 llm.NewMock 就能完全离线跑。
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
@@ -14,6 +15,7 @@ import (
 	"testing"
 
 	"xtool/agent-mvp/internal/llm"
+	"xtool/agent-mvp/internal/metrics"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/rules"
 	"xtool/agent-mvp/internal/skill"
@@ -383,6 +385,35 @@ func TestSettle_SkipsDegraded(t *testing.T) {
 	for _, r := range rows {
 		if r.CaseNo == "C-S2" {
 			t.Fatal("降级工单不应写入情景记忆（等于让下一单参考没有结论的案例）")
+		}
+	}
+}
+
+// 成本指标：诊断后应能看到 token 分项与诊断结果分布。
+func TestDiagnoseRecordsMetrics(t *testing.T) {
+	st := setup(t)
+	eng, _ := rules.New()
+	sk, _ := skill.Load()
+	Init(Deps{
+		Store: st, Rules: eng, Skills: sk,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), MockMode: true,
+	})
+	metrics.Default = metrics.New()
+
+	if _, err := Diagnose(context.Background(), model.Snapshot{
+		CaseNo: "C-M", SN: "SN-M1-0001", Model: "M1", Description: "laser no output",
+		FaultCodeCandidates: []string{"LASER_NO_OUTPUT"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	var buf bytes.Buffer
+	metrics.Default.WritePrometheus(&buf)
+	out := buf.String()
+	// 注：llm_budget_exceeded_total 只在超限时才出现——未超限时不存在是正常的
+	for _, want := range []string{"llm_tokens_total", `kind="prompt"`, "diagnosis_total"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("指标缺少 %q:\n%s", want, out)
 		}
 	}
 }

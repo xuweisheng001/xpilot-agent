@@ -48,7 +48,7 @@ func main() {
 	}
 	defer c.Close()
 
-	m := metrics.New()
+	m := metrics.Default
 
 	mux := http.NewServeMux()
 	// 健康检查与指标不鉴权：容器探针与 Prometheus 抓取需要能匿名访问

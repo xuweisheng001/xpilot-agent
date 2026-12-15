@@ -19,6 +19,7 @@ import (
 	"xtool/agent-mvp/internal/cost"
 	"xtool/agent-mvp/internal/llm"
 	"xtool/agent-mvp/internal/memory"
+	"xtool/agent-mvp/internal/metrics"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/rules"
 	"xtool/agent-mvp/internal/skill"
@@ -283,7 +284,13 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 	diag.MissingSteps = rep.Missing
 	diag.PendingSteps = rep.PendingUser
 	diag.Usage = usage
+	// 成本指标：token 按用途记账、预算超限计数、缓存命中可观测
+	metrics.Default.Add("llm_tokens_total", map[string]string{"kind": "prompt"}, float64(usage.PromptTokens))
+	metrics.Default.Add("llm_tokens_total", map[string]string{"kind": "completion"}, float64(usage.CompletionTokens))
+	metrics.Default.Add("llm_tokens_total", map[string]string{"kind": "cached"}, float64(usage.CachedTokens))
+	metrics.Default.Inc("diagnosis_total", map[string]string{"result": diagResultLabel(diag)})
 	if usage.Total() > woBudgetFor(d) {
+		metrics.Default.Inc("llm_budget_exceeded_total", nil)
 		logWarn("workorder_budget_exceeded", "case", s.CaseNo,
 			"used", usage.Total(), "budget", woBudgetFor(d))
 	}
@@ -503,6 +510,17 @@ func Settle(_ context.Context, s model.Snapshot, q model.Quote) error {
 		Description: s.Description,
 		Resolution:  resolution,
 	})
+}
+
+func diagResultLabel(d model.DiagnosisResult) string {
+	switch {
+	case d.Degraded:
+		return "degraded"
+	case d.NeedsHuman:
+		return "needs_human"
+	default:
+		return "ok"
+	}
 }
 
 // woBudgetFor 返回生效的单工单预算。

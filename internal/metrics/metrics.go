@@ -25,6 +25,10 @@ type Metrics struct {
 	count   map[string]float64
 }
 
+// Default 是进程级指标实例：API 中间件与 Activity 都能往这里记，
+// 不用层层传指针。
+var Default = New()
+
 // New 构造。
 func New() *Metrics {
 	return &Metrics{
