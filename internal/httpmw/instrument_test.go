@@ -127,3 +127,26 @@ func TestInstrumentSampling(t *testing.T) {
 		t.Fatalf("采样率 0.2 应有部分日志（不是 0 也不是全量），实际 %d", n)
 	}
 }
+
+// 访问日志按状态码分级：5xx → ERROR，4xx → WARN，其余 INFO。
+func TestAccessLogLevelByStatus(t *testing.T) {
+	cases := []struct {
+		status int
+		want   string
+	}{
+		{200, "level=INFO"},
+		{404, "level=WARN"},
+		{500, "level=ERROR"},
+	}
+	for _, tc := range cases {
+		var buf bytes.Buffer
+		lg := slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		h := Instrument(metrics.New(), lg, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(tc.status)
+		}))
+		h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/x", nil))
+		if !strings.Contains(buf.String(), tc.want) {
+			t.Errorf("status %d 应打 %s，实际: %s", tc.status, tc.want, buf.String())
+		}
+	}
+}

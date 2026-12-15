@@ -8,12 +8,15 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"net/http/pprof"
 	"os"
 	"os/signal"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
+
+	"go.temporal.io/sdk/interceptor"
 
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
@@ -27,6 +30,7 @@ import (
 	"xtool/agent-mvp/internal/router"
 	"xtool/agent-mvp/internal/rules"
 	"xtool/agent-mvp/internal/store"
+	"xtool/agent-mvp/internal/tracing"
 	"xtool/agent-mvp/internal/workflow"
 )
 
@@ -34,7 +38,14 @@ import (
 var temporalClient client.Client
 
 func main() {
-	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
+	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: logLevel()}))
+
+	shutdownTracing, err := tracing.Setup(context.Background(), "xtool-api")
+	if err != nil {
+		log.Error("tracing setup failed", "err", err)
+	} else {
+		defer func() { _ = shutdownTracing(context.Background()) }()
+	}
 
 	env, err := app.Setup(log)
 	if err != nil {
@@ -47,7 +58,11 @@ func main() {
 	if host == "" {
 		host = "127.0.0.1:7233"
 	}
-	c, err := client.Dial(client.Options{HostPort: host})
+	var clientInterceptors []interceptor.ClientInterceptor
+	if ti := tracing.TemporalInterceptor(log); ti != nil {
+		clientInterceptors = append(clientInterceptors, ti)
+	}
+	c, err := client.Dial(client.Options{HostPort: host, Interceptors: clientInterceptors})
 	if err != nil {
 		log.Error("temporal dial failed", "err", err, "hint", "先运行 temporal server start-dev")
 		os.Exit(1)
@@ -61,6 +76,12 @@ func main() {
 	mux := http.NewServeMux()
 	// 健康检查与指标不鉴权：容器探针与 Prometheus 抓取需要能匿名访问
 	mux.HandleFunc("GET /healthz", healthzHandler(env.Store))
+	// pprof 只给 admin（见 requiredRole）——profile 含内存内容，不能裸露
+	mux.HandleFunc("GET /debug/pprof/", pprof.Index)
+	mux.HandleFunc("GET /debug/pprof/cmdline", pprof.Cmdline)
+	mux.HandleFunc("GET /debug/pprof/profile", pprof.Profile)
+	mux.HandleFunc("GET /debug/pprof/symbol", pprof.Symbol)
+	mux.HandleFunc("GET /debug/pprof/trace", pprof.Trace)
 	mux.HandleFunc("GET /metrics", metricsHandler(m))
 	mux.HandleFunc("GET /audit", auditListHandler(env.Store))
 	auditOut = env.Store
@@ -95,6 +116,8 @@ func main() {
 		}
 	}
 	handler = httpmw.InstrumentWithSampling(m, log, sampleRate, handler)
+	// 最最外层：OTel server span（从 traceparent 提取上游上下文）
+	handler = tracing.Middleware(handler)
 
 	addr := os.Getenv("API_ADDR")
 	if addr == "" {
@@ -252,7 +275,7 @@ func actorFrom(r *http.Request) string {
 // requiredRole 按方法/路径给出最低角色。
 func requiredRole(method, path string) auth.Role {
 	switch {
-	case strings.HasPrefix(path, "/audit"):
+	case strings.HasPrefix(path, "/audit"), strings.HasPrefix(path, "/debug/"):
 		return auth.RoleAdmin
 	case method == http.MethodGet:
 		return auth.RoleViewer
@@ -412,6 +435,19 @@ func signalHandler(c workflowAPI) http.HandlerFunc {
 		audit(r, "", "signal."+name, no, "ok", "")
 		writeJSON(w, map[string]any{"ok": true})
 	}
+}
+
+// logLevel 读 LOG_LEVEL（debug/info/warn/error），默认 info。
+func logLevel() slog.Level {
+	switch strings.ToLower(os.Getenv("LOG_LEVEL")) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	}
+	return slog.LevelInfo
 }
 
 func intFromEnv(key string) int {

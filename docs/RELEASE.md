@@ -54,6 +54,9 @@ API_TOKEN=xxx ./bin/api &
 | `MAX_INFLIGHT` | 0（关闭） | 并发舱壁；实测拐点 50（见 CAPACITY.md §6） |
 | `REQUEST_TIMEOUT_S` | 30 | 请求超时；deadline 会传给下游 |
 | `ACCESS_LOG_SAMPLE_RATE` | 1.0 | 访问日志抽样率（0~1）；指标始终全量 |
+| `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error`；访问日志按状态码分级（5xx=error, 4xx=warn） |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | 空 | 设置后 OTel span 走 OTLP gRPC 导出（host:port） |
+| `OTEL_TRACE_STDOUT` | 空 | `1` 把 span 打到 stdout（本地调试） |
 | `TEMPORAL_BREAKER_FAILURES` | 0（关闭） | Temporal 连续失败 N 次后熔断 → 503 |
 | `TEMPORAL_BREAKER_COOLDOWN_S` | 30 | Temporal 熔断冷却期 |
 | `LLM_BREAKER_FAILURES` | 0（关闭） | 模型连续失败 N 次后熔断 |

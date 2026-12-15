@@ -446,6 +446,8 @@ func TestRBAC(t *testing.T) {
 		{"operator 建单", "POST", "/workorders", "tok-o", 200},
 		{"operator 看审计", "GET", "/audit", "tok-o", 403},
 		{"admin 看审计", "GET", "/audit", "tok-a", 200},
+		{"operator 看 pprof", "GET", "/debug/pprof/", "tok-o", 403},
+		{"admin 看 pprof", "GET", "/debug/pprof/", "tok-a", 200},
 		{"无 token", "GET", "/workorders/C1", "", 401},
 		{"healthz 免鉴权", "GET", "/healthz", "", 200},
 	}

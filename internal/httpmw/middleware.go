@@ -271,7 +271,15 @@ func InstrumentWithSampling(m *metrics.Metrics, log *slog.Logger, sampleRate flo
 				dur.Seconds(), map[string]string{"method": r.Method, "path": pattern})
 		}
 		if log != nil && shouldLog(id, sampleRate) {
-			log.Info("http_request",
+			// 访问日志按状态码分级：5xx error、4xx warn、其余 info
+			logFn := log.Info
+			switch {
+			case rec.status >= 500:
+				logFn = log.Error
+			case rec.status >= 400:
+				logFn = log.Warn
+			}
+			logFn("http_request",
 				"request_id", id, "method", r.Method, "path", r.URL.Path,
 				"status", rec.status, "dur_ms", dur.Milliseconds())
 		}
