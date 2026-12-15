@@ -160,7 +160,7 @@ func TestDiagnose_Mock(t *testing.T) {
 	}
 
 	// 3 采样 × 2 轮 = 6 条账目
-	if entries, _ := st.CostEntries(); len(entries) != 6 {
+	if entries, _ := st.CostEntries(context.Background()); len(entries) != 6 {
 		t.Fatalf("应记 6 条成本账目，实际 %d", len(entries))
 	}
 }
@@ -354,7 +354,7 @@ func TestSettle_WritesCaseMemory(t *testing.T) {
 	if err := Settle(context.Background(), snap, model.Quote{}); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := st.ListCaseMemory(50)
+	rows, err := st.ListCaseMemory(context.Background(), 50)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -381,7 +381,7 @@ func TestSettle_SkipsDegraded(t *testing.T) {
 	if err := Settle(context.Background(), snap, model.Quote{}); err != nil {
 		t.Fatal(err)
 	}
-	rows, _ := st.ListCaseMemory(50)
+	rows, _ := st.ListCaseMemory(context.Background(), 50)
 	for _, r := range rows {
 		if r.CaseNo == "C-S2" {
 			t.Fatal("降级工单不应写入情景记忆（等于让下一单参考没有结论的案例）")

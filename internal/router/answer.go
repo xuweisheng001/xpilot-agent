@@ -19,7 +19,7 @@ func Answer(ctx context.Context, st *store.Store, eng *rules.Engine, text string
 		return "", false
 	}
 
-	dev, err := st.Device(d.SN)
+	dev, err := st.Device(ctx, d.SN)
 	if err != nil {
 		// 设备不存在也是一种明确答复，不需要惊动模型
 		return fmt.Sprintf("没有查到序列号为 %s 的设备，请确认 S/N 是否准确。", d.SN), true
@@ -44,7 +44,7 @@ func Answer(ctx context.Context, st *store.Store, eng *rules.Engine, text string
 		return fmt.Sprintf("设备 %s 没有绑定 xTool Care，只有基础保修。", dev.SN), true
 
 	case IntentWarranty:
-		days, known, err := st.WarrantyDays(dev.Model, "main")
+		days, known, err := st.WarrantyDays(ctx, dev.Model, "main")
 		if err != nil || !known {
 			return "", false // 矩阵缺数据时不猜，交回模型/人工
 		}

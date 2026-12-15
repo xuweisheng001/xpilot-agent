@@ -118,7 +118,7 @@ func main() {
 // auditListHandler 返回最近的审计记录（仅 admin 可访问，见 requiredRole）。
 func auditListHandler(st *store.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		rows, err := st.ListAudits(100)
+		rows, err := st.ListAudits(r.Context(), 100)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 			return
@@ -138,7 +138,7 @@ func metricsHandler(m *metrics.Metrics) http.HandlerFunc {
 // healthzHandler 返回服务与数据库的存活状态，供容器 liveness/readiness 探针使用。
 func healthzHandler(st *store.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if err := st.Ping(); err != nil {
+		if err := st.Ping(r.Context()); err != nil {
 			http.Error(w, `{"status":"degraded","db":"unreachable"}`, http.StatusServiceUnavailable)
 			return
 		}
@@ -209,7 +209,7 @@ func requiredRole(method, path string) auth.Role {
 
 // auditor 是审计写入的最小接口（*store.Store 实现）。nil 时静默跳过。
 type auditor interface {
-	AddAudit(store.AuditEntry) error
+	AddAudit(ctx context.Context, e store.AuditEntry) error
 }
 
 var auditOut auditor
@@ -221,7 +221,7 @@ func audit(r *http.Request, actor, action, resource, result, meta string) {
 	if actor == "" {
 		actor = actorFrom(r)
 	}
-	_ = auditOut.AddAudit(store.AuditEntry{
+	_ = auditOut.AddAudit(r.Context(), store.AuditEntry{
 		Actor: actor, Action: action, Resource: resource, Result: result, Meta: meta,
 	})
 }

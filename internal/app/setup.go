@@ -2,6 +2,7 @@
 package app
 
 import (
+	"context"
 	"fmt"
 	"log/slog"
 	"os"
@@ -158,13 +159,14 @@ func Setup(log *slog.Logger) (*Env, error) {
 // 冷启动（表为空）时用内置历史案例播种——没有播种的话第一次检索永远是空的，
 // "长期记忆"看起来就像没实现。
 func buildMemory(st *store.Store, log *slog.Logger) (*memory.Index, error) {
-	rows, err := st.ListCaseMemory(1000)
+	ctx := context.Background()
+	rows, err := st.ListCaseMemory(ctx, 1000)
 	if err != nil {
 		return nil, err
 	}
 	if len(rows) == 0 {
 		for _, c := range memory.SeedCases() {
-			if err := st.SaveCaseMemory(store.CaseMemory{
+			if err := st.SaveCaseMemory(ctx, store.CaseMemory{
 				CaseNo: c.CaseNo, SN: c.SN, Model: c.Model,
 				FaultCode: c.FaultCode, Description: c.Description, Resolution: c.Resolution,
 				CreatedTS: c.CreatedAt.Unix(),
@@ -172,7 +174,7 @@ func buildMemory(st *store.Store, log *slog.Logger) (*memory.Index, error) {
 				return nil, err
 			}
 		}
-		rows, err = st.ListCaseMemory(1000)
+		rows, err = st.ListCaseMemory(ctx, 1000)
 		if err != nil {
 			return nil, err
 		}

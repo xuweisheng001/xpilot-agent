@@ -466,7 +466,7 @@ func TestRBAC(t *testing.T) {
 
 type fakeAuditor struct{ entries []store.AuditEntry }
 
-func (f *fakeAuditor) AddAudit(e store.AuditEntry) error {
+func (f *fakeAuditor) AddAudit(_ context.Context, e store.AuditEntry) error {
 	f.entries = append(f.entries, e)
 	return nil
 }

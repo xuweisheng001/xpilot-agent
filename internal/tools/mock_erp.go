@@ -30,8 +30,8 @@ type StockInfo struct {
 // Backend 是工具层依赖的最小 ERP 能力集。
 // 由 store 实现；tools 不反向依赖 store，避免耦合。
 type Backend interface {
-	DeviceLogs(sn string) (DeviceLog, error)
-	Stock(sku string) ([]StockInfo, error)
+	DeviceLogs(ctx context.Context, sn string) (DeviceLog, error)
+	Stock(ctx context.Context, sku string) ([]StockInfo, error)
 }
 
 const jsonObject = `"type":"object","additionalProperties":false`
@@ -54,14 +54,14 @@ func DeviceLogsTool(b Backend) Tool {
 		Risk:       model.RiskGreen,
 		Scopes:     []string{"device:read"},
 		Idempotent: true,
-	}, func(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
+	}, func(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
 		var in struct {
 			SN string `json:"sn"`
 		}
 		if err := json.Unmarshal(args, &in); err != nil {
 			return nil, fmt.Errorf("解析参数: %w", err)
 		}
-		log, err := b.DeviceLogs(in.SN)
+		log, err := b.DeviceLogs(ctx, in.SN)
 		if err != nil {
 			return nil, err
 		}
@@ -82,14 +82,14 @@ func PartStockTool(b Backend) Tool {
 		Risk:       model.RiskGreen,
 		Scopes:     []string{"part:read"},
 		Idempotent: true,
-	}, func(_ context.Context, args json.RawMessage) (json.RawMessage, error) {
+	}, func(ctx context.Context, args json.RawMessage) (json.RawMessage, error) {
 		var in struct {
 			SKU string `json:"sku"`
 		}
 		if err := json.Unmarshal(args, &in); err != nil {
 			return nil, fmt.Errorf("解析参数: %w", err)
 		}
-		items, err := b.Stock(in.SKU)
+		items, err := b.Stock(ctx, in.SKU)
 		if err != nil {
 			return nil, err
 		}

@@ -65,8 +65,8 @@ type ApprovalTask struct {
 }
 
 // Intake 受理：S/N 识别 + 故障码候选 + 是否需要诊断。
-func Intake(_ context.Context, in model.Input) (model.IntakeResult, error) {
-	dev, err := d.Store.Device(in.SN)
+func Intake(ctx context.Context, in model.Input) (model.IntakeResult, error) {
+	dev, err := d.Store.Device(ctx, in.SN)
 	if err != nil {
 		// S/N 不认识也要建单，标记待核，而不是把用户挡在门外
 		logWarn("intake_sn_unknown", "sn", in.SN, "err", err)
@@ -87,7 +87,7 @@ func Intake(_ context.Context, in model.Input) (model.IntakeResult, error) {
 
 // Diagnose 诊断：有界 ReAct 循环 + 置信度三因子合成 + BOM 主数据校验。
 func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, error) {
-	dev, err := d.Store.Device(s.SN)
+	dev, err := d.Store.Device(ctx, s.SN)
 	if err != nil {
 		return model.DiagnosisResult{CaseNo: s.CaseNo, Degraded: true, NeedsHuman: true}, nil
 	}
@@ -255,7 +255,7 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 	// 这是"BOM 里没有的备件，Agent 不得推测"的物理实现——不是提示词约束。
 	kept := make([]model.PartRef, 0, len(diag.RequiredBOM))
 	for _, p := range diag.RequiredBOM {
-		master, ok, err := d.Store.Part(p.SKU)
+		master, ok, err := d.Store.Part(ctx, p.SKU)
 		if err != nil || !ok {
 			continue
 		}
@@ -312,7 +312,7 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 }
 
 // Precheck 备件预检：查三级库存，返回可行方案与建议锁定的 SKU。
-func Precheck(_ context.Context, s model.Snapshot) (model.PrecheckResult, error) {
+func Precheck(ctx context.Context, s model.Snapshot) (model.PrecheckResult, error) {
 	if s.Diagnosis == nil || len(s.Diagnosis.RequiredBOM) == 0 {
 		return model.PrecheckResult{Unknown: true, ETAs: nil}, nil
 	}
@@ -320,7 +320,7 @@ func Precheck(_ context.Context, s model.Snapshot) (model.PrecheckResult, error)
 	res := model.PrecheckResult{}
 	var missing []string
 	for _, p := range s.Diagnosis.RequiredBOM {
-		items, err := d.Store.Stock(p.SKU)
+		items, err := d.Store.Stock(ctx, p.SKU)
 		if err != nil {
 			missing = append(missing, p.SKU)
 			continue
@@ -354,7 +354,7 @@ func Precheck(_ context.Context, s model.Snapshot) (model.PrecheckResult, error)
 
 // Warranty 保修 + 运费责任判定。纯规则引擎，模型不参与。
 func Warranty(ctx context.Context, s model.Snapshot) (model.WarrantyDecision, error) {
-	dev, err := d.Store.Device(s.SN)
+	dev, err := d.Store.Device(ctx, s.SN)
 	if err != nil {
 		return model.WarrantyDecision{CoveredBy: "manual_review", NeedManualReview: true, Reason: "设备不存在"}, nil
 	}
@@ -366,7 +366,7 @@ func Warranty(ctx context.Context, s model.Snapshot) (model.WarrantyDecision, er
 	consumable, accessory := partFlags(s)
 
 	matrix := map[string]map[string]int64{}
-	days, known, err := d.Store.WarrantyDays(dev.Model, category)
+	days, known, err := d.Store.WarrantyDays(ctx, dev.Model, category)
 	if err != nil {
 		return model.WarrantyDecision{CoveredBy: "manual_review", NeedManualReview: true, Reason: "保修矩阵查询失败"}, err
 	}
@@ -436,7 +436,7 @@ func Warranty(ctx context.Context, s model.Snapshot) (model.WarrantyDecision, er
 }
 
 // Quote 报价：金额全部由代码计算，模型不参与。
-func Quote(_ context.Context, s model.Snapshot, w model.WarrantyDecision) (model.Quote, error) {
+func Quote(ctx context.Context, s model.Snapshot, w model.WarrantyDecision) (model.Quote, error) {
 	q := model.Quote{CaseNo: s.CaseNo, Currency: "USD"}
 
 	if s.Diagnosis != nil {
@@ -487,7 +487,7 @@ func CreateApprovalTask(_ context.Context, task ApprovalTask) error {
 //
 // 只写"已结案且有诊断结论"的工单：把未完成的工单写进记忆，等于让下一单
 // 参考一个没有结论的案例。
-func Settle(_ context.Context, s model.Snapshot, q model.Quote) error {
+func Settle(ctx context.Context, s model.Snapshot, q model.Quote) error {
 	logInfo("settled", "case", s.CaseNo, "total", q.Total)
 
 	if d.Store == nil || s.Diagnosis == nil || s.Diagnosis.FaultCode == "" || s.Diagnosis.Degraded {
@@ -502,7 +502,7 @@ func Settle(_ context.Context, s model.Snapshot, q model.Quote) error {
 		}
 		resolution += "，更换 " + strings.Join(parts, " / ")
 	}
-	return d.Store.SaveCaseMemory(store.CaseMemory{
+	return d.Store.SaveCaseMemory(ctx, store.CaseMemory{
 		CaseNo:      s.CaseNo,
 		SN:          s.SN,
 		Model:       s.Model,

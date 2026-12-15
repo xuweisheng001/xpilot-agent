@@ -68,6 +68,8 @@ func main() {
 	file := flag.String("cases", filepath.Join("testdata", "diagnosis_cases.jsonl"), "评测集路径")
 	flag.Parse()
 
+	ctx := context.Background()
+
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 
 	tmp, err := os.MkdirTemp("", "xtool-eval")
@@ -112,7 +114,7 @@ func main() {
 	// 注意评测集与记忆库是两批不同的描述——否则召回等于开卷考试。
 	seed := memory.SeedCases()
 	for _, c := range seed {
-		if err := st.SaveCaseMemory(store.CaseMemory{
+		if err := st.SaveCaseMemory(ctx, store.CaseMemory{
 			CaseNo: c.CaseNo, SN: c.SN, Model: c.Model, FaultCode: c.FaultCode,
 			Description: c.Description, Resolution: c.Resolution, CreatedTS: c.CreatedAt.Unix(),
 		}); err != nil {
@@ -137,10 +139,9 @@ func main() {
 	check(err)
 	fmt.Printf("评测集: %s（%d 条）\n\n", *file, len(cases))
 
-	ctx := context.Background()
 	results := make([]result, 0, len(cases))
 	for i, c := range cases {
-		dev, err := st.Device(c.SN)
+		dev, err := st.Device(ctx, c.SN)
 		if err != nil {
 			check(fmt.Errorf("用例 %d 的设备 %s 不存在: %w", i+1, c.SN, err))
 		}

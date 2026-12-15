@@ -10,6 +10,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"sort"
@@ -29,7 +30,7 @@ func main() {
 	}
 	defer st.Close()
 
-	entries, err := st.CostEntries()
+	entries, err := st.CostEntries(context.Background())
 	if err != nil {
 		fmt.Println("读取台账失败:", err)
 		return

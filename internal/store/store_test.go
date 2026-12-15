@@ -1,6 +1,7 @@
 package store_test
 
 import (
+	"context"
 	"path/filepath"
 	"testing"
 
@@ -24,7 +25,7 @@ func TestSeedMatchesCatalog(t *testing.T) {
 	s := open(t)
 
 	for _, want := range model.KnownParts {
-		got, ok, err := s.Part(want.SKU)
+		got, ok, err := s.Part(context.Background(), want.SKU)
 		if err != nil {
 			t.Fatalf("查 %s: %v", want.SKU, err)
 		}
@@ -44,7 +45,7 @@ func TestSeedMatchesCatalog(t *testing.T) {
 // BOM 校验依赖"库里没有就查不到"这个语义，这里显式钉住。
 func TestUnknownPartIsReportedMissing(t *testing.T) {
 	s := open(t)
-	if _, ok, err := s.Part("NOT_IN_BOM"); err != nil || ok {
+	if _, ok, err := s.Part(context.Background(), "NOT_IN_BOM"); err != nil || ok {
 		t.Fatalf("不存在的 SKU 应返回 ok=false, err=nil；实际 ok=%v err=%v", ok, err)
 	}
 }
@@ -53,7 +54,7 @@ func TestUnknownPartIsReportedMissing(t *testing.T) {
 func TestSeedHasDevicesAndWarranty(t *testing.T) {
 	s := open(t)
 
-	dev, err := s.Device("SN-M1-0001")
+	dev, err := s.Device(context.Background(), "SN-M1-0001")
 	if err != nil {
 		t.Fatalf("读设备: %v", err)
 	}
@@ -61,7 +62,7 @@ func TestSeedHasDevicesAndWarranty(t *testing.T) {
 		t.Errorf("设备档案与预期不符: %+v", dev)
 	}
 
-	days, ok, err := s.WarrantyDays("M1", "laser_tube")
+	days, ok, err := s.WarrantyDays(context.Background(), "M1", "laser_tube")
 	if err != nil || !ok {
 		t.Fatalf("激光管保修天数缺失: ok=%v err=%v", ok, err)
 	}
@@ -70,8 +71,23 @@ func TestSeedHasDevicesAndWarranty(t *testing.T) {
 	}
 
 	// 同一机型不同部件保修期必须不同（颗粒化判定的前提）
-	mainDays, ok, _ := s.WarrantyDays("M1", "main")
+	mainDays, ok, _ := s.WarrantyDays(context.Background(), "M1", "main")
 	if !ok || mainDays == days {
 		t.Errorf("main 与 laser_tube 应分级，实际 main=%d laser_tube=%d", mainDays, days)
+	}
+}
+
+// ctx 取消后查询应立即失败 —— 证明 deadline/取消真的传到了数据库层。
+func TestContextCancelledStopsQuery(t *testing.T) {
+	s := open(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := s.Device(ctx, "SN-M1-0001"); err == nil {
+		t.Fatal("已取消的 ctx 下查询应报错")
+	}
+	if _, err := s.ListAudits(ctx, 10); err == nil {
+		t.Fatal("ListAudits 应尊重 ctx 取消")
 	}
 }

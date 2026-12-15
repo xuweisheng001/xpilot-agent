@@ -120,7 +120,7 @@ func (r *Runner) Run(ctx context.Context, userPrompt string) (Output, error) {
 			out.Usage = budgetUsage(budget)
 			return out, nil
 		}
-		r.record(resp, latency, afterRepair)
+		r.record(ctx, resp, latency, afterRepair)
 		out.Usage.PromptTokens += resp.Usage.PromptTokens
 		out.Usage.CompletionTokens += resp.Usage.CompletionTokens
 		out.Usage.CachedTokens += resp.Usage.CachedTokens
@@ -182,7 +182,7 @@ func (r *Runner) Run(ctx context.Context, userPrompt string) (Output, error) {
 }
 
 // record 写一条成本账目。Sink 为空时静默跳过（测试与离线场景）。
-func (r *Runner) record(resp llm.Response, latency time.Duration, afterRepair bool) {
+func (r *Runner) record(ctx context.Context, resp llm.Response, latency time.Duration, afterRepair bool) {
 	if r.Sink == nil {
 		return
 	}
@@ -190,7 +190,7 @@ func (r *Runner) record(resp llm.Response, latency time.Duration, afterRepair bo
 	if afterRepair {
 		purpose = cost.PurposeRepair
 	}
-	if err := r.Sink.AddCost(cost.Entry{
+	if err := r.Sink.AddCost(ctx, cost.Entry{
 		CaseNo:    r.CaseNo,
 		Agent:     r.Spec.Name,
 		Purpose:   purpose,

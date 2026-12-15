@@ -3,6 +3,7 @@
 package store
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -48,25 +49,25 @@ type Store struct {
 }
 
 // exec/query/queryRow 统一在出口处把占位符改写（PG 用 $N，SQLite 用 ?）。
-func (s *Store) exec(q string, args ...any) (sql.Result, error) {
+func (s *Store) exec(ctx context.Context, q string, args ...any) (sql.Result, error) {
 	if s.driver == "postgres" {
 		q = rebind(q)
 	}
-	return s.db.Exec(q, args...)
+	return s.db.ExecContext(ctx, q, args...)
 }
 
-func (s *Store) query(q string, args ...any) (*sql.Rows, error) {
+func (s *Store) query(ctx context.Context, q string, args ...any) (*sql.Rows, error) {
 	if s.driver == "postgres" {
 		q = rebind(q)
 	}
-	return s.db.Query(q, args...)
+	return s.db.QueryContext(ctx, q, args...)
 }
 
-func (s *Store) queryRow(q string, args ...any) *sql.Row {
+func (s *Store) queryRow(ctx context.Context, q string, args ...any) *sql.Row {
 	if s.driver == "postgres" {
 		q = rebind(q)
 	}
-	return s.db.QueryRow(q, args...)
+	return s.db.QueryRowContext(ctx, q, args...)
 }
 
 func nowUnix() int64 { return time.Now().Unix() }
@@ -107,7 +108,7 @@ func OpenWith(driver, dsn string) (*Store, error) {
 		return nil, err
 	}
 	s := &Store{db: db, driver: driver}
-	if err := s.seed(); err != nil {
+	if err := s.seed(context.Background()); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -118,11 +119,11 @@ func OpenWith(driver, dsn string) (*Store, error) {
 //
 // SQLite：VACUUM INTO（一致性快照，运行中可用，不阻塞读）。
 // PostgreSQL：请用 pg_dump——连接池里做不了这件事，这里只返回提示。
-func (s *Store) Backup(dest string) error {
+func (s *Store) Backup(ctx context.Context, dest string) error {
 	if s.driver != "sqlite" {
 		return fmt.Errorf("postgres 请使用 pg_dump；此方法仅支持 sqlite")
 	}
-	_, err := s.exec(fmt.Sprintf("VACUUM INTO '%s'", strings.ReplaceAll(dest, "'", "''")))
+	_, err := s.exec(ctx, fmt.Sprintf("VACUUM INTO '%s'", strings.ReplaceAll(dest, "'", "''")))
 	return err
 }
 
@@ -130,11 +131,11 @@ func (s *Store) Backup(dest string) error {
 func (s *Store) Close() error { return s.db.Close() }
 
 // Ping 探测数据库可用性，供 /healthz 使用。
-func (s *Store) Ping() error { return s.db.Ping() }
+func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 
-func (s *Store) seed() error {
+func (s *Store) seed(ctx context.Context) error {
 	var n int
-	if err := s.queryRow(`SELECT COUNT(*) FROM devices`).Scan(&n); err != nil {
+	if err := s.queryRow(ctx, `SELECT COUNT(*) FROM devices`).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
@@ -181,7 +182,7 @@ func (s *Store) seed() error {
 	for _, d := range devices {
 		pc, _ := json.Marshal(d.PowerCurve)
 		ec, _ := json.Marshal(d.ErrorCodes)
-		if _, err := s.exec(
+		if _, err := s.exec(ctx,
 			`INSERT INTO devices(sn,model,purchase_channel,receive_ts,care_bound,firmware,power_curve,error_codes,exhaust_ok,water_temp_c)
 			 VALUES(?,?,?,?,?,?,?,?,?,?)`,
 			d.SN, d.Model, d.PurchaseChannel, d.ReceiveTS, boolInt(d.CareBound), d.Firmware,
@@ -201,7 +202,7 @@ func (s *Store) seed() error {
 		{"F2", "main", 365}, {"F2", "laser_tube", 180}, {"F2", "mirror", 90},
 	}
 	for _, m := range matrix {
-		if _, err := s.exec(`INSERT INTO warranty_days(model,category,days) VALUES(?,?,?)`,
+		if _, err := s.exec(ctx, `INSERT INTO warranty_days(model,category,days) VALUES(?,?,?)`,
 			m.model, m.category, m.days); err != nil {
 			return err
 		}
@@ -209,7 +210,7 @@ func (s *Store) seed() error {
 
 	// 备件主数据来自 model.KnownParts，与诊断 prompt 的"已知备件"清单同源
 	for _, p := range model.KnownParts {
-		if _, err := s.exec(
+		if _, err := s.exec(ctx,
 			`INSERT INTO parts(sku,name,category,unit_price,consumable,accessory) VALUES(?,?,?,?,?,?)`,
 			p.SKU, p.Name, p.Category, p.UnitPrice, boolInt(p.Consumable), boolInt(p.Accessory),
 		); err != nil {
@@ -228,7 +229,7 @@ func (s *Store) seed() error {
 		{"EXHAUST_FAN", "DE-FRA", "", 3, 0},
 	}
 	for _, st := range stockRows {
-		if _, err := s.exec(
+		if _, err := s.exec(ctx,
 			`INSERT INTO stock(sku,store_id,qty,in_transit,eta) VALUES(?,?,?,?,?)`,
 			st.sku, st.storeID, st.qty, st.inTransit, st.eta,
 		); err != nil {
@@ -239,11 +240,11 @@ func (s *Store) seed() error {
 }
 
 // AddCost 实现 cost.Sink，把一次模型调用记入台账。
-func (s *Store) AddCost(e cost.Entry) error {
+func (s *Store) AddCost(ctx context.Context, e cost.Entry) error {
 	if e.At.IsZero() {
 		e.At = time.Now()
 	}
-	_, err := s.exec(
+	_, err := s.exec(ctx,
 		`INSERT INTO token_ledger(case_no,agent,purpose,sample,iteration,model,
 		  prompt_tok,complete_tok,cached_tok,latency_ms,at_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 		e.CaseNo, e.Agent, e.Purpose, e.Sample, e.Iteration, e.Model,
@@ -253,8 +254,8 @@ func (s *Store) AddCost(e cost.Entry) error {
 }
 
 // CostEntries 读出全部账目（按时间正序）。
-func (s *Store) CostEntries() ([]cost.Entry, error) {
-	rows, err := s.query(
+func (s *Store) CostEntries(ctx context.Context) ([]cost.Entry, error) {
+	rows, err := s.query(ctx,
 		`SELECT case_no,agent,purpose,sample,iteration,model,
 		        prompt_tok,complete_tok,cached_tok,latency_ms,at_ts
 		 FROM token_ledger ORDER BY id`)
@@ -288,22 +289,22 @@ type AuditEntry struct {
 }
 
 // AddAudit 写一条审计记录。
-func (s *Store) AddAudit(e AuditEntry) error {
+func (s *Store) AddAudit(ctx context.Context, e AuditEntry) error {
 	if e.AtTS == 0 {
 		e.AtTS = time.Now().Unix()
 	}
-	_, err := s.exec(
+	_, err := s.exec(ctx,
 		`INSERT INTO audit_log(actor,action,resource,result,meta,at_ts) VALUES(?,?,?,?,?,?)`,
 		e.Actor, e.Action, e.Resource, e.Result, e.Meta, e.AtTS)
 	return err
 }
 
 // ListAudits 按时间倒序读出最近 limit 条审计记录。
-func (s *Store) ListAudits(limit int) ([]AuditEntry, error) {
+func (s *Store) ListAudits(ctx context.Context, limit int) ([]AuditEntry, error) {
 	if limit <= 0 {
 		limit = 100
 	}
-	rows, err := s.query(
+	rows, err := s.query(ctx,
 		`SELECT actor,action,resource,result,COALESCE(meta,''),at_ts
 		 FROM audit_log ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
@@ -334,11 +335,11 @@ type CaseMemory struct {
 }
 
 // SaveCaseMemory 把结案的工单写入情景记忆。重复 case_no 会覆盖。
-func (s *Store) SaveCaseMemory(c CaseMemory) error {
+func (s *Store) SaveCaseMemory(ctx context.Context, c CaseMemory) error {
 	if c.CreatedTS == 0 {
 		c.CreatedTS = time.Now().Unix()
 	}
-	_, err := s.exec(
+	_, err := s.exec(ctx,
 		`INSERT INTO case_memory(case_no,sn,model,fault_code,description,resolution,created_ts)
 		 VALUES(?,?,?,?,?,?,?)
 		 ON CONFLICT(case_no) DO UPDATE SET
@@ -350,11 +351,11 @@ func (s *Store) SaveCaseMemory(c CaseMemory) error {
 }
 
 // ListCaseMemory 取出情景记忆（按时间倒序）。
-func (s *Store) ListCaseMemory(limit int) ([]CaseMemory, error) {
+func (s *Store) ListCaseMemory(ctx context.Context, limit int) ([]CaseMemory, error) {
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := s.query(
+	rows, err := s.query(ctx,
 		`SELECT case_no,sn,model,fault_code,description,COALESCE(resolution,''),created_ts
 		 FROM case_memory ORDER BY created_ts DESC LIMIT ?`, limit)
 	if err != nil {
@@ -375,11 +376,11 @@ func (s *Store) ListCaseMemory(limit int) ([]CaseMemory, error) {
 }
 
 // Device 读取设备档案。
-func (s *Store) Device(sn string) (Device, error) {
+func (s *Store) Device(ctx context.Context, sn string) (Device, error) {
 	var d Device
 	var care, exhaust int
 	var pc, ec string
-	err := s.queryRow(
+	err := s.queryRow(ctx,
 		`SELECT sn,model,purchase_channel,receive_ts,care_bound,firmware,power_curve,error_codes,exhaust_ok,water_temp_c
 		 FROM devices WHERE sn=?`, sn,
 	).Scan(&d.SN, &d.Model, &d.PurchaseChannel, &d.ReceiveTS, &care, &d.Firmware, &pc, &ec, &exhaust, &d.WaterTempC)
@@ -394,8 +395,8 @@ func (s *Store) Device(sn string) (Device, error) {
 }
 
 // DeviceLogs 实现 tools.Backend。
-func (s *Store) DeviceLogs(sn string) (tools.DeviceLog, error) {
-	d, err := s.Device(sn)
+func (s *Store) DeviceLogs(ctx context.Context, sn string) (tools.DeviceLog, error) {
+	d, err := s.Device(ctx, sn)
 	if err != nil {
 		return tools.DeviceLog{}, err
 	}
@@ -410,8 +411,8 @@ func (s *Store) DeviceLogs(sn string) (tools.DeviceLog, error) {
 }
 
 // Stock 实现 tools.Backend。
-func (s *Store) Stock(sku string) ([]tools.StockInfo, error) {
-	rows, err := s.query(`SELECT sku,store_id,qty,in_transit,COALESCE(eta,'') FROM stock WHERE sku=?`, sku)
+func (s *Store) Stock(ctx context.Context, sku string) ([]tools.StockInfo, error) {
+	rows, err := s.query(ctx, `SELECT sku,store_id,qty,in_transit,COALESCE(eta,'') FROM stock WHERE sku=?`, sku)
 	if err != nil {
 		return nil, err
 	}
@@ -432,9 +433,9 @@ func (s *Store) Stock(sku string) ([]tools.StockInfo, error) {
 }
 
 // WarrantyDays 查询某机型某部件类别的保修天数。
-func (s *Store) WarrantyDays(model, category string) (int, bool, error) {
+func (s *Store) WarrantyDays(ctx context.Context, model, category string) (int, bool, error) {
 	var days int
-	err := s.queryRow(`SELECT days FROM warranty_days WHERE model=? AND category=?`, model, category).Scan(&days)
+	err := s.queryRow(ctx, `SELECT days FROM warranty_days WHERE model=? AND category=?`, model, category).Scan(&days)
 	if err == sql.ErrNoRows {
 		return 0, false, nil
 	}
@@ -446,10 +447,10 @@ func (s *Store) WarrantyDays(model, category string) (int, bool, error) {
 
 // Part 查询备件主数据。返回 false 表示 BOM 里没有这个 SKU——
 // 这是"不得推测 BOM 外备件"的物理依据。
-func (s *Store) Part(sku string) (Part, bool, error) {
+func (s *Store) Part(ctx context.Context, sku string) (Part, bool, error) {
 	var p Part
 	var cons, acc int
-	err := s.queryRow(`SELECT sku,name,category,unit_price,consumable,accessory FROM parts WHERE sku=?`, sku).
+	err := s.queryRow(ctx, `SELECT sku,name,category,unit_price,consumable,accessory FROM parts WHERE sku=?`, sku).
 		Scan(&p.SKU, &p.Name, &p.Category, &p.UnitPrice, &cons, &acc)
 	if err == sql.ErrNoRows {
 		return Part{}, false, nil

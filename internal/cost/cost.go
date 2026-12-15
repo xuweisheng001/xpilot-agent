@@ -8,6 +8,7 @@
 package cost
 
 import (
+	"context"
 	"sort"
 	"time"
 )
@@ -39,7 +40,7 @@ func (e Entry) Total() int { return e.Prompt + e.Complete }
 
 // Sink 接收账目。store 与内存实现都满足它。
 type Sink interface {
-	AddCost(Entry) error
+	AddCost(ctx context.Context, e Entry) error
 }
 
 // Prices 是计价参数【假设】：随供应商浮动，换成实际价目后绝对金额才有意义。

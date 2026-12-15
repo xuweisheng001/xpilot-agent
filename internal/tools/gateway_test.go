@@ -13,11 +13,11 @@ import (
 
 type fakeBackend struct{}
 
-func (fakeBackend) DeviceLogs(sn string) (tools.DeviceLog, error) {
+func (fakeBackend) DeviceLogs(_ context.Context, sn string) (tools.DeviceLog, error) {
 	return tools.DeviceLog{SN: sn, Firmware: "v1", PowerCurve: []float64{0}, ErrorCodes: []string{"E1"}}, nil
 }
 
-func (fakeBackend) Stock(sku string) ([]tools.StockInfo, error) {
+func (fakeBackend) Stock(_ context.Context, sku string) ([]tools.StockInfo, error) {
 	return []tools.StockInfo{{SKU: sku, StoreID: "DE-FRA", Qty: 3}}, nil
 }
 
