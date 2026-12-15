@@ -1,0 +1,73 @@
+# Prometheus 告警规则（配合 /metrics 使用）
+#   prometheus --config.file=prometheus.yml  (rule_files: [prometheus-rules.yml])
+#
+# 指标来源：internal/metrics + internal/httpmw.Instrument + internal/activity
+
+groups:
+  - name: xtool-agent-availability
+    rules:
+      - alert: XToolAgentHighErrorRate
+        expr: |
+          sum(rate(http_requests_total{status=~"5.."}[5m]))
+          / sum(rate(http_requests_total[5m])) > 0.05
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "API 5xx 占比超过 5%"
+          description: "5xx 比例 {{ $value | humanizePercentage }}（近 5 分钟）"
+
+      - alert: XToolAgentP95LatencyHigh
+        expr: |
+          histogram_quantile(0.95,
+            sum(rate(http_request_duration_seconds_bucket[5m])) by (le)
+          ) > 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "API P95 延迟超过 1s"
+          description: "P95 = {{ $value | humanizeDuration }}"
+
+      - alert: XToolAgentNoTraffic
+        expr: sum(rate(http_requests_total[10m])) == 0
+        for: 10m
+        labels: {severity: warning}
+        annotations:
+          summary: "API 10 分钟无请求"
+
+  - name: xtool-agent-quality
+    rules:
+      - alert: XToolAgentModelDegraded
+        expr: |
+          sum(rate(diagnosis_total{result="degraded"}[5m]))
+          / sum(rate(diagnosis_total[5m])) > 0.1
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "诊断降级比例超过 10%"
+          description: "模型不可用或输出不合规，检查 LLM 网关/凭证"
+
+      - alert: XToolAgentHumanTakeoverHigh
+        expr: |
+          sum(rate(diagnosis_total{result="needs_human"}[1h]))
+          / sum(rate(diagnosis_total[1h])) > 0.5
+        for: 30m
+        labels: {severity: warning}
+        annotations:
+          summary: "转人工率超过 50%（阈值可能过严或技能覆盖不足）"
+
+  - name: xtool-agent-cost
+    rules:
+      - alert: XToolAgentBudgetExceeded
+        expr: increase(llm_budget_exceeded_total[1h]) > 0
+        labels: {severity: warning}
+        annotations:
+          summary: "有工单触发了单工单 token 预算上限"
+
+      - alert: XToolAgentCacheHitLow
+        expr: |
+          sum(rate(llm_tokens_total{kind="cached"}[15m]))
+          / sum(rate(llm_tokens_total{kind="prompt"}[15m])) < 0.3
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "prompt 缓存命中率低于 30%（稳定前缀可能被破坏）"

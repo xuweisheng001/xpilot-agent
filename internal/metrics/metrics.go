@@ -4,7 +4,9 @@
 // 而且 OTel 的导出器还需要一个 Collector。这里输出的是标准文本格式，
 // Prometheus / VictoriaMetrics 都能直接抓。
 //
-// 指标名与标签遵循 Prometheus 约定：_total 计数器，_seconds 直方图（sum/count）。
+// 指标名与标签遵循 Prometheus 约定：_total 计数器，_seconds 直方图（分桶）。
+// 直方图用 bucket（而不是只有 sum/count）才能让 Prometheus 算 P95/P99——
+// 只有 sum/count 只能算平均值。
 package metrics
 
 import (
@@ -16,13 +18,22 @@ import (
 	"sync"
 )
 
+// defaultBuckets 是延迟观测的默认分桶（秒），覆盖 5ms ~ 10s。
+// Prometheus 的 histogram_quantile 依赖这些桶。
+var defaultBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
+
+// histData 是一个 label 组合下的直方图数据。
+type histData struct {
+	buckets []float64 // 非累积计数，长度 = len(defaultBuckets)+1（最后一个是 +Inf）
+	sum     float64
+	count   uint64
+}
+
 // Metrics 是并发安全的指标集合。
 type Metrics struct {
 	mu      sync.Mutex
-	labels  map[string]string // 指标名 -> 帮助文本
 	counter map[string]float64
-	sum     map[string]float64
-	count   map[string]float64
+	hist    map[string]map[string]*histData // 指标名 -> label 串 -> 数据
 }
 
 // Default 是进程级指标实例：API 中间件与 Activity 都能往这里记，
@@ -32,10 +43,8 @@ var Default = New()
 // New 构造。
 func New() *Metrics {
 	return &Metrics{
-		labels:  map[string]string{},
 		counter: map[string]float64{},
-		sum:     map[string]float64{},
-		count:   map[string]float64{},
+		hist:    map[string]map[string]*histData{},
 	}
 }
 
@@ -55,6 +64,14 @@ func formatLabels(labels map[string]string) string {
 	return "{" + strings.Join(parts, ",") + "}"
 }
 
+// withLE 把 le 标签并进已有的 label 串。
+func withLE(labels, le string) string {
+	if labels == "" {
+		return `{le="` + le + `"}`
+	}
+	return strings.TrimSuffix(labels, "}") + `,le="` + le + `"}`
+}
+
 // Add 给计数器加值（delta 可为负，用于 gauge 用法）。
 func (m *Metrics) Add(name string, labels map[string]string, delta float64) {
 	m.mu.Lock()
@@ -65,13 +82,32 @@ func (m *Metrics) Add(name string, labels map[string]string, delta float64) {
 // Inc 计数器 +1。
 func (m *Metrics) Inc(name string, labels map[string]string) { m.Add(name, labels, 1) }
 
-// Observe 记录一次观测（秒）。
+// Observe 记录一次观测（秒），落进对应的直方图桶。
 func (m *Metrics) Observe(name string, seconds float64, labels map[string]string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	key := name + formatLabels(labels)
-	m.sum[key] += seconds
-	m.count[key]++
+
+	byLabels, ok := m.hist[name]
+	if !ok {
+		byLabels = map[string]*histData{}
+		m.hist[name] = byLabels
+	}
+	key := formatLabels(labels)
+	h, ok := byLabels[key]
+	if !ok {
+		h = &histData{buckets: make([]float64, len(defaultBuckets)+1)}
+		byLabels[key] = h
+	}
+	idx := len(defaultBuckets) // 默认落 +Inf
+	for i, ub := range defaultBuckets {
+		if seconds <= ub {
+			idx = i
+			break
+		}
+	}
+	h.buckets[idx]++
+	h.sum += seconds
+	h.count++
 }
 
 // WritePrometheus 输出 Prometheus 文本格式。
@@ -79,7 +115,7 @@ func (m *Metrics) WritePrometheus(w io.Writer) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	writeCounters(w, m.counter)
-	writeHistograms(w, m.sum, m.count)
+	writeHistograms(w, m.hist)
 }
 
 func writeCounters(w io.Writer, m map[string]float64) {
@@ -91,7 +127,8 @@ func writeCounters(w io.Writer, m map[string]float64) {
 		}
 		base[b] = append(base[b], k)
 	}
-	for b := range base {
+	names := sortedKeysOf(base)
+	for _, b := range names {
 		fmt.Fprintf(w, "# TYPE %s counter\n", b)
 		sort.Strings(base[b])
 		for _, k := range base[b] {
@@ -100,22 +137,57 @@ func writeCounters(w io.Writer, m map[string]float64) {
 	}
 }
 
-func writeHistograms(w io.Writer, sums, counts map[string]float64) {
-	base := map[string][]string{}
-	for k := range sums {
-		b := k
-		if i := strings.IndexByte(k, '{'); i >= 0 {
-			b = k[:i]
+func writeHistograms(w io.Writer, hists map[string]map[string]*histData) {
+	for _, name := range sortedHistNames(hists) {
+		fmt.Fprintf(w, "# TYPE %s histogram\n", name)
+		byLabels := hists[name]
+		keys := make([]string, 0, len(byLabels))
+		for k := range byLabels {
+			keys = append(keys, k)
 		}
-		base[b] = append(base[b], k)
-	}
-	for b := range base {
-		fmt.Fprintf(w, "# TYPE %s summary\n", b)
-		sort.Strings(base[b])
-		for _, k := range base[b] {
-			labels := k[len(b):]
-			fmt.Fprintf(w, "%s_sum%s %g\n", b, labels, sums[k])
-			fmt.Fprintf(w, "%s_count%s %g\n", b, labels, counts[k])
+		sort.Strings(keys)
+
+		for _, labels := range keys {
+			h := byLabels[labels]
+			var cum float64
+			for i, ub := range defaultBuckets {
+				cum += h.buckets[i]
+				fmt.Fprintf(w, "%s_bucket%s %g\n", name, withLE(labels, strconv.FormatFloat(ub, 'g', -1, 64)), cum)
+			}
+			cum += h.buckets[len(defaultBuckets)]
+			fmt.Fprintf(w, "%s_bucket%s %g\n", name, withLE(labels, "+Inf"), cum)
+			fmt.Fprintf(w, "%s_sum%s %g\n", name, labels, h.sum)
+			fmt.Fprintf(w, "%s_count%s %d\n", name, labels, h.count)
 		}
 	}
+}
+
+func sortedKeysOf(m map[string][]string) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func sortedHistNames(m map[string]map[string]*histData) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// Snapshot 返回所有计数器的当前值（用于派生比率指标，如缓存命中率）。
+// key 是 "name{labels}" 形式。
+func (m *Metrics) Snapshot() map[string]float64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make(map[string]float64, len(m.counter))
+	for k, v := range m.counter {
+		out[k] = v
+	}
+	return out
 }

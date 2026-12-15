@@ -25,7 +25,9 @@ func TestMetricsFormat(t *testing.T) {
 	for _, want := range []string{
 		"# TYPE http_requests_total counter",
 		`http_requests_total{method="GET",path="/x",status="200"} 2`,
-		"# TYPE http_request_duration_seconds summary",
+		"# TYPE http_request_duration_seconds histogram",
+		`http_request_duration_seconds_bucket{method="GET",path="/x",le="0.5"} 1`,
+		`http_request_duration_seconds_bucket{method="GET",path="/x",le="+Inf"} 1`,
 		`http_request_duration_seconds_sum{method="GET",path="/x"} 0.5`,
 		`http_request_duration_seconds_count{method="GET",path="/x"} 1`,
 	} {
@@ -81,5 +83,47 @@ func TestInstrumentRecordsRequestIDAndMetrics(t *testing.T) {
 	}
 	if !strings.Contains(out, `status="201"`) {
 		t.Fatalf("应记录状态码 201:\n%s", out)
+	}
+}
+
+// Instrument 生成的 request id 要能从 handler 里取到（供写进 workflow 输入）。
+func TestInstrumentPutsRequestIDInContext(t *testing.T) {
+	m := metrics.New()
+	var got string
+	h := Instrument(m, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			got = RequestID(r)
+		}))
+
+	h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/x", nil))
+	if got == "" {
+		t.Fatal("handler 里应能取到 request id")
+	}
+	if RequestID(httptest.NewRequest("GET", "/x", nil)) != "" {
+		t.Fatal("没走中间件时应返回空串")
+	}
+}
+
+// 日志采样：指标始终全量，只有日志抽样（基于 request id 的哈希，确定性的）。
+func TestInstrumentSampling(t *testing.T) {
+	countLogs := func(rate float64) int {
+		var buf bytes.Buffer
+		lg := slog.New(slog.NewTextHandler(&buf, nil))
+		m := metrics.New()
+		h := InstrumentWithSampling(m, lg, rate, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
+		for i := 0; i < 50; i++ {
+			h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/x", nil))
+		}
+		return strings.Count(buf.String(), "http_request")
+	}
+
+	if n := countLogs(0); n != 0 {
+		t.Fatalf("采样率 0 不应打访问日志，实际 %d 条", n)
+	}
+	if n := countLogs(1); n != 50 {
+		t.Fatalf("采样率 1 应全量打日志，实际 %d 条", n)
+	}
+	if n := countLogs(0.2); n == 0 || n >= 50 {
+		t.Fatalf("采样率 0.2 应有部分日志（不是 0 也不是全量），实际 %d", n)
 	}
 }

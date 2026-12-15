@@ -47,7 +47,10 @@ const (
 
 // Input 是工作时序的输入。
 type Input struct {
-	CaseNo              string
+	CaseNo string
+	// TraceID 是 HTTP 请求的 X-Request-Id，用于把一次 API 调用和后续
+	// workflow / activity 的日志串起来（从工单反查请求）。
+	TraceID             string
 	SN                  string
 	Channel             string
 	Locale              string
@@ -82,6 +85,7 @@ func (in Input) WithDefaults() Input {
 // Snapshot 是跨 Agent 传递的唯一共享对象（只读视图）。
 type Snapshot struct {
 	CaseNo      string
+	TraceID     string
 	SN          string
 	Model       string
 	Node        Node

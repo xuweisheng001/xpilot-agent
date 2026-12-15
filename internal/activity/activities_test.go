@@ -417,3 +417,37 @@ func TestDiagnoseRecordsMetrics(t *testing.T) {
 		}
 	}
 }
+
+// trace_id 从 Input 一路带到 activity 日志里（用于从工单反查请求）。
+func TestTraceIDInLogs(t *testing.T) {
+	st := setup(t)
+	var buf bytes.Buffer
+	eng, _ := rules.New()
+	sk, _ := skill.Load()
+	Init(Deps{
+		Store: st, Rules: eng, Skills: sk,
+		Log: slog.New(slog.NewTextHandler(&buf, nil)), MockMode: true,
+	})
+
+	// 用未知 SN 触发 intake_sn_unknown 日志（已知设备走成功路径不打印）
+	_, err := Intake(context.Background(), model.Input{
+		CaseNo: "C-TRACE", TraceID: "trace-abc", SN: "SN-NOPE-9999", Description: "laser no output",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "trace_id=trace-abc") {
+		t.Fatalf("日志里应带 trace_id:\n%s", buf.String())
+	}
+	buf.Reset()
+
+	if _, err := Diagnose(context.Background(), model.Snapshot{
+		CaseNo: "C-TRACE", TraceID: "trace-abc", SN: "SN-M1-0001", Model: "M1",
+		Description: "laser no output", FaultCodeCandidates: []string{"LASER_NO_OUTPUT"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(buf.String(), "trace_id=trace-abc") {
+		t.Fatalf("诊断日志里应带 trace_id:\n%s", buf.String())
+	}
+}

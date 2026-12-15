@@ -8,6 +8,7 @@ import "xtool/agent-mvp/internal/model"
 // 只有本工作流能改它。这条边界是"状态归状态机、不归 LLM 上下文"的代码落点。
 type State struct {
 	CaseNo      string
+	TraceID     string
 	SN          string
 	Model       string
 	Description string
@@ -40,6 +41,7 @@ type State struct {
 func newState(in model.Input) *State {
 	return &State{
 		CaseNo:      in.CaseNo,
+		TraceID:     in.TraceID,
 		SN:          in.SN,
 		Description: in.Description,
 		Locale:      in.Locale,
@@ -80,6 +82,7 @@ func (s *State) Snapshot() model.Snapshot {
 		candidates = s.Intake.FaultCodeCandidates
 	}
 	return model.Snapshot{
+		TraceID:             s.TraceID,
 		FaultCodeCandidates: candidates,
 		CaseNo:              s.CaseNo,
 		SN:                  s.SN,

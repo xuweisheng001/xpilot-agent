@@ -69,7 +69,7 @@ func Intake(ctx context.Context, in model.Input) (model.IntakeResult, error) {
 	dev, err := d.Store.Device(ctx, in.SN)
 	if err != nil {
 		// S/N 不认识也要建单，标记待核，而不是把用户挡在门外
-		logWarn("intake_sn_unknown", "sn", in.SN, "err", err)
+		logWarn("intake_sn_unknown", "trace_id", in.TraceID, "sn", in.SN, "err", err)
 		return model.IntakeResult{
 			SN: in.SN, Locale: in.Locale,
 			FaultCodeCandidates: candidatesFromText(in.Description),
@@ -111,7 +111,7 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 			Model: dev.Model, FaultCode: code, Description: s.Description,
 		}, 3)
 		if err != nil {
-			logWarn("memory_recall_failed", "case", s.CaseNo, "err", err.Error())
+			logWarn("memory_recall_failed", "trace_id", s.TraceID, "case", s.CaseNo, "err", err.Error())
 		}
 		// 低于阈值的召回不注入——宁可没有参考，也不要塞噪声
 		kept := hits[:0]
@@ -122,7 +122,7 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 		}
 		if len(kept) > 0 {
 			memoryBlock = memory.Render(kept)
-			logInfo("memory_recall", "case", s.CaseNo, "hits", len(kept),
+			logInfo("memory_recall", "trace_id", s.TraceID, "case", s.CaseNo, "hits", len(kept),
 				"top", fmt.Sprintf("%.2f", kept[0].Score))
 		}
 	}
@@ -198,7 +198,7 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 				return
 			}
 			if out.ContextCompressed {
-				logWarn("context_compressed", "case", s.CaseNo,
+				logWarn("context_compressed", "trace_id", s.TraceID, "case", s.CaseNo,
 					"dropped_turns", out.CompressedTurns, "tokens", out.ContextTokens)
 			}
 			outs[i] = sampleOut{
@@ -242,7 +242,7 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 		if outs[0].degraded {
 			reason = outs[0].reason
 		}
-		logWarn("diagnose_degraded", "case", s.CaseNo, "reason", reason)
+		logWarn("diagnose_degraded", "trace_id", s.TraceID, "case", s.CaseNo, "reason", reason)
 		return model.DiagnosisResult{CaseNo: s.CaseNo, Degraded: true, NeedsHuman: true, Usage: usage}, nil
 	}
 
@@ -291,7 +291,7 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 	metrics.Default.Inc("diagnosis_total", map[string]string{"result": diagResultLabel(diag)})
 	if usage.Total() > woBudgetFor(d) {
 		metrics.Default.Inc("llm_budget_exceeded_total", nil)
-		logWarn("workorder_budget_exceeded", "case", s.CaseNo,
+		logWarn("workorder_budget_exceeded", "trace_id", s.TraceID, "case", s.CaseNo,
 			"used", usage.Total(), "budget", woBudgetFor(d))
 	}
 	diag.ContextCompressed = ctxCompressed
@@ -300,7 +300,7 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 	// 三道闸门：置信度低、故障码不在目录、或技能基本没执行
 	diag.NeedsHuman = diag.Confidence < 0.85 || !known || rep.Adherence < sk.MinAdherenceOrDefault()
 
-	logInfo("diagnose_done", "case", s.CaseNo, "fault_code", diag.FaultCode,
+	logInfo("diagnose_done", "trace_id", s.TraceID, "case", s.CaseNo, "fault_code", diag.FaultCode,
 		"confidence", fmt.Sprintf("%.3f", diag.Confidence),
 		"rule_hit", fmt.Sprintf("%.2f", diag.Parts.RuleHitRatio),
 		"skill", sk.Name, "skill_v", sk.Version,
@@ -348,7 +348,7 @@ func Precheck(ctx context.Context, s model.Snapshot) (model.PrecheckResult, erro
 	if len(res.Allocated) == 0 {
 		res.Unknown = true
 	}
-	logInfo("precheck_done", "case", s.CaseNo, "available", res.Available, "missing", strings.Join(missing, ","))
+	logInfo("precheck_done", "trace_id", s.TraceID, "case", s.CaseNo, "available", res.Available, "missing", strings.Join(missing, ","))
 	return res, nil
 }
 
@@ -431,7 +431,7 @@ func Warranty(ctx context.Context, s model.Snapshot) (model.WarrantyDecision, er
 		Reason:                 reason,
 		ShippingResponsibility: strings.Split(ship, ":")[0],
 	}
-	logInfo("warranty_done", "case", s.CaseNo, "in_warranty", inWarranty, "covered_by", covered)
+	logInfo("warranty_done", "trace_id", s.TraceID, "case", s.CaseNo, "in_warranty", inWarranty, "covered_by", covered)
 	return decision, nil
 }
 
@@ -467,7 +467,7 @@ func Quote(ctx context.Context, s model.Snapshot, w model.WarrantyDecision) (mod
 	sum := sha256.Sum256(payload)
 	q.Hash = hex.EncodeToString(sum[:])[:16]
 
-	logInfo("quote_done", "case", s.CaseNo, "total", q.Total, "currency", q.Currency)
+	logInfo("quote_done", "trace_id", s.TraceID, "case", s.CaseNo, "total", q.Total, "currency", q.Currency)
 	return q, nil
 }
 
@@ -488,7 +488,7 @@ func CreateApprovalTask(_ context.Context, task ApprovalTask) error {
 // 只写"已结案且有诊断结论"的工单：把未完成的工单写进记忆，等于让下一单
 // 参考一个没有结论的案例。
 func Settle(ctx context.Context, s model.Snapshot, q model.Quote) error {
-	logInfo("settled", "case", s.CaseNo, "total", q.Total)
+	logInfo("settled", "trace_id", s.TraceID, "case", s.CaseNo, "total", q.Total)
 
 	if d.Store == nil || s.Diagnosis == nil || s.Diagnosis.FaultCode == "" || s.Diagnosis.Degraded {
 		return nil

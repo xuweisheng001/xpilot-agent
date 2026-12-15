@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -28,6 +30,9 @@ import (
 	"xtool/agent-mvp/internal/workflow"
 )
 
+// temporalClient 供 /metrics 抓队列积压用（main 里赋值）。
+var temporalClient client.Client
+
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
@@ -50,6 +55,8 @@ func main() {
 	defer c.Close()
 
 	m := metrics.Default
+
+	temporalClient = c
 
 	mux := http.NewServeMux()
 	// 健康检查与指标不鉴权：容器探针与 Prometheus 抓取需要能匿名访问
@@ -80,8 +87,14 @@ func main() {
 		handler = httpmw.Timeout(handler, d)
 		log.Info("request timeout enabled", "seconds", d.Seconds())
 	}
-	// 最外层：记录所有请求的指标与访问日志
-	handler = httpmw.Instrument(m, log, handler)
+	// 最外层：记录所有请求的指标与访问日志（按 ACCESS_LOG_SAMPLE_RATE 抽样日志）
+	sampleRate := 1.0
+	if v := os.Getenv("ACCESS_LOG_SAMPLE_RATE"); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			sampleRate = f
+		}
+	}
+	handler = httpmw.InstrumentWithSampling(m, log, sampleRate, handler)
 
 	addr := os.Getenv("API_ADDR")
 	if addr == "" {
@@ -127,11 +140,52 @@ func auditListHandler(st *store.Store) http.HandlerFunc {
 	}
 }
 
-// metricsHandler 以 Prometheus 文本格式输出指标。
+// metricsHandler 以 Prometheus 文本格式输出指标：
+// 计数器/直方图 + 派生比率 + 运行时指标 + Temporal 任务队列积压。
 func metricsHandler(m *metrics.Metrics) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		m.WritePrometheus(w)
+		m.WriteDerived(w)
+		metrics.WriteRuntime(w)
+		writeTaskQueueMetrics(r.Context(), w)
+	}
+}
+
+// writeTaskQueueMetrics 把 Temporal 任务队列的积压/轮询器数暴露成 gauge。
+// 失败时静默跳过（抓指标不能因为 Temporal 抖动就 500）。
+func writeTaskQueueMetrics(ctx context.Context, w io.Writer) {
+	if temporalClient == nil {
+		return
+	}
+	qctx, cancel := context.WithTimeout(ctx, 800*time.Millisecond)
+	defer cancel()
+
+	desc, err := temporalClient.DescribeTaskQueueEnhanced(qctx, client.DescribeTaskQueueEnhancedOptions{
+		TaskQueue:      app.TaskQueue,
+		TaskQueueTypes: []client.TaskQueueType{client.TaskQueueTypeWorkflow, client.TaskQueueTypeActivity},
+		ReportPollers:  true,
+		ReportStats:    true,
+	})
+	if err != nil {
+		return
+	}
+
+	fmt.Fprintln(w, "# TYPE temporal_taskqueue_backlog gauge")
+	fmt.Fprintln(w, "# TYPE temporal_taskqueue_pollers gauge")
+	for _, vi := range desc.VersionsInfo {
+		for t, ti := range vi.TypesInfo {
+			typ := "workflow"
+			if t == client.TaskQueueTypeActivity {
+				typ = "activity"
+			}
+			if ti.Stats != nil {
+				fmt.Fprintf(w, "temporal_taskqueue_backlog{queue=%q,type=%q} %d\n",
+					app.TaskQueue, typ, ti.Stats.ApproximateBacklogCount)
+			}
+			fmt.Fprintf(w, "temporal_taskqueue_pollers{queue=%q,type=%q} %d\n",
+				app.TaskQueue, typ, len(ti.Pollers))
+		}
 	}
 }
 
@@ -285,6 +339,7 @@ func startHandler(c workflowAPI) http.HandlerFunc {
 		caseNo := "CASE-" + time.Now().Format("20060102-150405.000")
 		in := model.Input{
 			CaseNo:      caseNo,
+			TraceID:     httpmw.RequestID(r),
 			SN:          req.SN,
 			Description: req.Description,
 			Locale:      req.Locale,
