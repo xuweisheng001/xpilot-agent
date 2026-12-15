@@ -1,0 +1,110 @@
+# Kubernetes 部署清单（最小可用）
+#
+#   kubectl apply -f deploy/k8s.yaml
+#
+# 前提：集群里已有 Temporal（或用 Temporal Cloud）和 PostgreSQL；
+# 模型密钥从 Secret 注入，不要写进镜像或 yaml。
+#
+# 设计要点：
+#   - api 与 worker 用同一个镜像，只有 command 不同
+#   - 两个都有 /healthz 探针（api）或进程存活（worker）
+#   - 环境变量集中在一个 ConfigMap，Secret 单独管理
+#   - 副本数：api 2，worker 2（Temporal 任务队列天然负载均衡）
+
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: xtool-agent-config
+data:
+  TEMPORAL_HOST: "temporal-frontend.temporal:7233"
+  DB_DRIVER: "postgres"
+  DB_DSN: "postgres://temporal:temporal@postgres:5432/xtool?sslmode=disable"
+  API_ADDR: ":8080"
+  LLM_MODEL: "qwen-plus"
+  LLM_BASE_URL: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+  RATE_LIMIT_RPS: "20"
+  RATE_LIMIT_BURST: "40"
+  REQUEST_TIMEOUT_S: "30"
+  LLM_BREAKER_FAILURES: "5"
+  LLM_BREAKER_COOLDOWN_S: "30"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: xtool-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: xtool-api}
+  template:
+    metadata:
+      labels: {app: xtool-api}
+    spec:
+      containers:
+        - name: api
+          image: xtool-agent-mvp:dev
+          command: ["/app/api"]
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef: {name: xtool-agent-config}
+          env:
+            - name: API_TOKENS
+              valueFrom:
+                secretKeyRef: {name: xtool-agent-secret, key: api_tokens}
+            - name: LLM_API_KEY
+              valueFrom:
+                secretKeyRef: {name: xtool-agent-secret, key: llm_api_key}
+          livenessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            initialDelaySeconds: 5
+            periodSeconds: 15
+          readinessProbe:
+            httpGet: {path: /healthz, port: 8080}
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          resources:
+            requests: {cpu: "100m", memory: "64Mi"}
+            limits: {cpu: "500m", memory: "256Mi"}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: xtool-api
+spec:
+  selector: {app: xtool-api}
+  ports:
+    - port: 80
+      targetPort: 8080
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: xtool-worker
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: xtool-worker}
+  template:
+    metadata:
+      labels: {app: xtool-worker}
+    spec:
+      containers:
+        - name: worker
+          image: xtool-agent-mvp:dev
+          command: ["/app/worker"]
+          envFrom:
+            - configMapRef: {name: xtool-agent-config}
+          env:
+            - name: LLM_API_KEY
+              valueFrom:
+                secretKeyRef: {name: xtool-agent-secret, key: llm_api_key}
+          resources:
+            requests: {cpu: "100m", memory: "64Mi"}
+            limits: {cpu: "500m", memory: "256Mi"}
+---
+# Secret 示例（实际用 kubectl create secret 或外部密钥管理）：
+#
+#   kubectl create secret generic xtool-agent-secret \
+#     --from-literal=api_tokens='tok1:viewer,tok2:operator,tok3:admin' \
+#     --from-literal=llm_api_key='sk-...'
