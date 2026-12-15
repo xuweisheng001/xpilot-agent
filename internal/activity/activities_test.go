@@ -8,6 +8,7 @@ package activity
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -541,4 +542,39 @@ func TestRunnerRecordsModelInLedger(t *testing.T) {
 	if !found {
 		t.Fatal("应有 C-MODEL 的台账记录")
 	}
+}
+
+// 模型全挂（提前 return 的降级路径）也必须记 diagnosis_total{result="degraded"}。
+func TestDiagnoseAllSamplesFailedRecordsDegradedMetric(t *testing.T) {
+	st := setup(t)
+	eng, _ := rules.New()
+	sk, _ := skill.Load()
+	Init(Deps{
+		Store: st, Rules: eng, Skills: sk,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), MockMode: false,
+		LLM: errCompleter{},
+	})
+	old := metrics.Default
+	defer func() { metrics.Default = old }()
+	metrics.Default = metrics.New()
+
+	diag, err := Diagnose(context.Background(), model.Snapshot{
+		CaseNo: "C-DOWN", SN: "SN-M1-0001", Model: "M1", Description: "laser no output",
+		FaultCodeCandidates: []string{"LASER_NO_OUTPUT"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !diag.Degraded || !diag.NeedsHuman {
+		t.Fatalf("应降级转人工: %+v", diag)
+	}
+	if got := metrics.Default.Snapshot()[`diagnosis_total{result="degraded"}`]; got != 1 {
+		t.Fatalf("全失败路径应记 degraded 指标，实际 %v", metrics.Default.Snapshot())
+	}
+}
+
+type errCompleter struct{}
+
+func (errCompleter) Complete(context.Context, llm.Request) (llm.Response, error) {
+	return llm.Response{}, errors.New("model down")
 }

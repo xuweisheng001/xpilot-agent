@@ -1,8 +1,17 @@
-.PHONY: help simulate eval ctxdemo cost route dev worker demo api test vet tidy clean docker-build up down logs
+.PHONY: help simulate eval eval-gate eval-mock ctxdemo cost route dev worker demo api test vet tidy clean docker-build up down logs
+
+# 本地开发：自动加载 .env（不存在时不报错）；CI 里用环境变量
+-include .env
+export
+
+# 真实模型评测门禁的阈值（可用环境变量覆盖）
+EVAL_MIN_ACCURACY ?= 0.8
 
 help:
 	@echo "make simulate - 零依赖跑完整剧本（不需要服务）"
 	@echo "make eval     - 离线评测：准确率/延迟/token 成本"
+	@echo "make eval-gate- 真实模型评测 + 准确率门禁，结果入档 docs/eval-results/"
+	@echo "make eval-mock- 离线桩冒烟（不花 token）"
 	@echo "make ctxdemo  - 上下文装配演示（不调用模型）"
 	@echo "make cost     - token 台账归因分析"
 	@echo "make route    - 意图分流评测"
@@ -30,6 +39,15 @@ demo:
 
 eval:
 	go run ./cmd/eval
+
+# 真实模型评测 + 门禁（需要 .env / 环境变量里有 LLM_BASE_URL、LLM_MODEL、LLM_API_KEY）
+# 结果写入 docs/eval-results/latest.json 入档；低于阈值退出码非 0
+eval-gate:
+	go run ./cmd/eval -min-accuracy $(EVAL_MIN_ACCURACY) -out docs/eval-results/latest.json
+
+# 离线桩冒烟（不调外部模型），验证评测链路本身
+eval-mock:
+	go run ./cmd/eval -mock -out docs/eval-results/mock-latest.json
 
 ctxdemo:
 	go run ./cmd/ctxdemo

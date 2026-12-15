@@ -135,6 +135,15 @@ func (s *Store) Backup(ctx context.Context, dest string) error {
 // Close 关闭连接。
 func (s *Store) Close() error { return s.db.Close() }
 
+// SchemaVersion 返回已应用的最大迁移版本（供 cmd/migrate 与巡检使用）。
+func (s *Store) SchemaVersion(ctx context.Context) (int, error) {
+	var v int
+	if err := s.queryRow(ctx, `SELECT COALESCE(MAX(version), 0) FROM schema_migrations`).Scan(&v); err != nil {
+		return 0, err
+	}
+	return v, nil
+}
+
 // Ping 探测数据库可用性，供 /healthz 使用。
 func (s *Store) Ping(ctx context.Context) error { return s.db.PingContext(ctx) }
 

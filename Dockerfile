@@ -12,8 +12,9 @@ RUN go mod download
 
 COPY . .
 # modernc.org/sqlite 是纯 Go 实现，所以可以 CGO_ENABLED=0 产出静态二进制
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/worker ./cmd/worker \
- && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/api    ./cmd/api
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/worker  ./cmd/worker \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/api     ./cmd/api \
+ && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate
 
 # ---- runtime ----
 FROM alpine:3.20
@@ -22,7 +23,7 @@ RUN apk add --no-cache ca-certificates tzdata \
  && mkdir -p /data && chown app:app /data
 
 WORKDIR /app
-COPY --from=build /out/worker /out/api /app/
+COPY --from=build /out/worker /out/api /out/migrate /app/
 USER app
 
 # SQLite 落在 /data（compose 里挂 volume）

@@ -1,4 +1,4 @@
-# Kubernetes 部署清单（最小可用）
+# Kubernetes 部署清单
 #
 #   kubectl apply -f deploy/k8s.yaml
 #
@@ -10,6 +10,11 @@
 #   - 两个都有 /healthz 探针（api）或进程存活（worker）
 #   - 环境变量集中在一个 ConfigMap，Secret 单独管理
 #   - 副本数：api 2，worker 2（Temporal 任务队列天然负载均衡）
+#   - 发布顺序：先跑 Job xtool-migrate（迁移幂等）→ 再滚动更新 api/worker
+#   - HPA 按 CPU 扩缩（worker 更准的信号是 Temporal backlog，需要 KEDA 或
+#     Temporal 自带的 Worker 自动伸缩；这里先用 CPU 兜底）
+#   - PDB 保证滚动/驱逐时至少留 1 个副本
+#   - NetworkPolicy：默认拒绝，只放行探测/抓取与必要的出站（DNS/DB/Temporal/HTTPS）
 
 apiVersion: v1
 kind: ConfigMap
@@ -102,6 +107,119 @@ spec:
           resources:
             requests: {cpu: "100m", memory: "64Mi"}
             limits: {cpu: "500m", memory: "256Mi"}
+---
+# 发布前迁移 Job（幂等；schema 迁移在 internal/store/schema.go 里版本化）
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: xtool-migrate
+  labels: {app: xtool-migrate}
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: {app: xtool-migrate}
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: migrate
+          image: xtool-agent-mvp:dev
+          command: ["/app/migrate"]
+          envFrom:
+            - configMapRef: {name: xtool-agent-config}
+          resources:
+            requests: {cpu: "50m", memory: "32Mi"}
+            limits: {cpu: "200m", memory: "128Mi"}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: xtool-api
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: xtool-api}
+  minReplicas: 2
+  maxReplicas: 6
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 70}
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: xtool-worker
+spec:
+  scaleTargetRef: {apiVersion: apps/v1, kind: Deployment, name: xtool-worker}
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: {type: Utilization, averageUtilization: 75}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: xtool-api
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app: xtool-api}}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: xtool-worker
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app: xtool-worker}}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: xtool-api
+spec:
+  podSelector: {matchLabels: {app: xtool-api}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    # 外部流量只从入口控制器来（按集群实际的 namespace label 调整）
+    - from:
+        - namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name": ingress-nginx}}
+      ports: [{protocol: TCP, port: 8080}]
+    # Prometheus 抓取 /metrics（同上，按实际 monitoring namespace 调整）
+    - from:
+        - namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name": monitoring}}
+      ports: [{protocol: TCP, port: 8080}]
+  egress:
+    - ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}] # DNS
+    - to:
+        - namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name": temporal}}
+      ports: [{protocol: TCP, port: 7233}]
+    - to:
+        - namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name": postgres}}
+      ports: [{protocol: TCP, port: 5432}]
+    - ports: [{protocol: TCP, port: 443}] # LLM / Vault（HTTPS）
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: xtool-worker
+spec:
+  podSelector: {matchLabels: {app: xtool-worker}}
+  policyTypes: [Ingress, Egress]
+  # worker 不对外暴露端口（只轮询 Temporal），禁止一切入站
+  ingress: []
+  egress:
+    - ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+    - to:
+        - namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name": temporal}}
+      ports: [{protocol: TCP, port: 7233}]
+    - to:
+        - namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name": postgres}}
+      ports: [{protocol: TCP, port: 5432}]
+    - ports: [{protocol: TCP, port: 443}]
 ---
 # Secret 示例（实际用 kubectl create secret 或外部密钥管理）：
 #

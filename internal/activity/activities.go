@@ -90,6 +90,7 @@ func Intake(ctx context.Context, in model.Input) (model.IntakeResult, error) {
 func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, error) {
 	dev, err := d.Store.Device(ctx, s.SN)
 	if err != nil {
+		metrics.Default.Inc("diagnosis_total", map[string]string{"result": "degraded"})
 		return model.DiagnosisResult{CaseNo: s.CaseNo, Degraded: true, NeedsHuman: true}, nil
 	}
 
@@ -244,11 +245,14 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 			reason = outs[0].reason
 		}
 		logWarn("diagnose_degraded", "trace_id", s.TraceID, "case", s.CaseNo, "reason", reason)
+		// 提前 return 也要记结果分布——否则模型全挂时 degraded 占比反而是 0
+		metrics.Default.Inc("diagnosis_total", map[string]string{"result": "degraded"})
 		return model.DiagnosisResult{CaseNo: s.CaseNo, Degraded: true, NeedsHuman: true, Usage: usage}, nil
 	}
 
 	diag, err := agent.ParseDiagnosis(s, lastRaw)
 	if err != nil {
+		metrics.Default.Inc("diagnosis_total", map[string]string{"result": "degraded"})
 		return model.DiagnosisResult{CaseNo: s.CaseNo, Degraded: true, NeedsHuman: true}, nil
 	}
 

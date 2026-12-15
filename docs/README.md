@@ -59,6 +59,7 @@
 | [RUNBOOK.md](RUNBOOK.md) | 告警速查、高频处置流程、备份恢复、巡检、变更纪律 |
 | [DRILL.md](DRILL.md) | 6 个故障演练场景（注入方式 + 预期行为 + 对应测试） |
 | [CAPACITY.md](CAPACITY.md) | 压测基线、瓶颈分析、扩容路径 |
+| [EVAL.md](EVAL.md) | 评测集格式/标注规则、指标口径、`make eval-gate` 门禁、结果入档 |
 
 ## 生产化八个维度（执行记录）
 
@@ -69,6 +70,6 @@
 | 3 | 可观测 | `/metrics`（counter + histogram 分桶 + 派生比率 + runtime + Temporal 队列）、8 条告警 + Grafana 看板、OTel trace（HTTP→Temporal→Activity）+ Jaeger、访问日志分级/采样、admin 专属 pprof | `internal/metrics`、`internal/httpmw`、`internal/tracing`、`deploy/prometheus-rules.yml`、`deploy/grafana-dashboard.json` |
 | 4 | 安全合规 | RBAC（viewer/operator/admin）、PII 脱敏、审计日志 | `internal/auth`、`internal/redact` |
 | 5 | 成本 | token 指标、预算超限指标、模型降级链 | `metrics.Default`、`llm.Fallback` |
-| 6 | 质量 | 评测集 16→40、`-min-accuracy` 门禁、故障演练 | `testdata/`、`docs/DRILL.md` |
-| 7 | 运维 | RUNBOOK + K8s 清单 | `docs/RUNBOOK.md`、`deploy/k8s.yaml` |
+| 6 | 质量 | 评测集 16→60 + 标注规范、`make eval-gate` 真实模型门禁（结果入档 `docs/eval-results/`）、`scripts/drill.sh` + `cmd/chaos` 自动故障演练 | `testdata/`、`docs/EVAL.md`、`cmd/chaos`、`cmd/eval`、`docs/DRILL.md` |
+| 7 | 运维 | RUNBOOK + K8s 清单（迁移 Job、HPA、PDB、NetworkPolicy）+ `cmd/migrate` | `docs/RUNBOOK.md`、`deploy/k8s.yaml`、`cmd/migrate` |
 | 8 | 容量 | 压测工具 + 基线数据 + 扩容路径 | `cmd/load`、`docs/CAPACITY.md` |

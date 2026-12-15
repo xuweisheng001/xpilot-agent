@@ -5,6 +5,21 @@
 
 演练频率：上线前全量跑一遍，之后每次大版本前重跑。
 
+## 自动演练
+
+场景 1-5 可在进程内自动注入（真实代码路径 + 临时 SQLite，不依赖外部服务）：
+
+```bash
+./scripts/drill.sh              # 全部 6 个场景，任一失败退出码非 0
+./scripts/drill.sh breaker      # 只跑一个：model-down|breaker|db-down|rate-limit|bad-output|replay
+go run ./cmd/chaos -scenario breaker   # 单独跑某个进程内场景
+```
+
+- `cmd/chaos`：场景 1-5 的故障注入与预期校验（退出码反映结果）
+- 场景 3 的 `/healthz 503` 与场景 6（Temporal 状态机重复/乱序事件）依赖
+  HTTP 层测试 / Temporal testsuite，由 `scripts/drill.sh` 用 `go test` 触发
+- 建议上线前与每次大版本前在 CI 之外跑一遍，把输出贴进演练记录
+
 ---
 
 ## 1. 模型不可用 / 超时

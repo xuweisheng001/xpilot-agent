@@ -61,6 +61,18 @@ docker compose up -d
 
 ---
 
+## 2.4 数据库迁移（发布前）
+
+```bash
+# 本地 / CI：迁移幂等，可重复执行；输出当前 schema 版本
+go run ./cmd/migrate
+
+# k8s：Job xtool-migrate 先跑完，再滚动更新 api/worker
+kubectl apply -f deploy/k8s.yaml
+kubectl wait --for=condition=complete job/xtool-migrate --timeout=120s
+kubectl rollout status deployment/xtool-api
+```
+
 ## 3. 数据备份与恢复
 
 ```bash

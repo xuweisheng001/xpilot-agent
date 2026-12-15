@@ -66,6 +66,7 @@ func main() {
 	recall := flag.Bool("recall", true, "是否启用情景记忆召回（用于 A/B 对比）")
 	minAcc := flag.Float64("min-accuracy", 0, "最低准确率（0-1），低于它退出码非 0，用于 CI 门禁")
 	file := flag.String("cases", filepath.Join("testdata", "diagnosis_cases.jsonl"), "评测集路径")
+	out := flag.String("out", "", "把本次评测结果写成 JSON 存到该路径（入档用，如 docs/eval-results/latest.json）")
 	flag.Parse()
 
 	ctx := context.Background()
@@ -97,9 +98,11 @@ func main() {
 
 	var completer llm.Completer
 	useMock := *mock
+	modelName := "mock"
 	if !useMock {
 		if c := llm.NewClientFromEnv(); c != nil {
 			completer = c
+			modelName = c.Model
 			fmt.Printf("模型: %s (%s)\n", c.Model, c.BaseURL)
 		} else {
 			useMock = true
@@ -178,10 +181,108 @@ func main() {
 	}
 
 	acc := report(results, ctxBudget)
-	if *minAcc > 0 && acc < *minAcc {
+	passed := *minAcc <= 0 || acc >= *minAcc
+	if *out != "" {
+		rep := buildReport(results, acc, *minAcc, passed, modelName, useMock, *file)
+		if err := writeReport(*out, rep); err != nil {
+			fmt.Fprintf(os.Stderr, "写评测结果失败: %v\n", err)
+			os.Exit(1)
+		}
+		fmt.Printf("\n结果已写入: %s\n", *out)
+	}
+	if !passed {
 		fmt.Printf("\n[门禁] 准确率 %.1f%% 低于阈值 %.1f%%\n", acc*100, *minAcc*100)
 		os.Exit(1)
 	}
+}
+
+// evalReport 是入档的评测结果（JSON）。与上一次结果对比可以看出改了 prompt /
+// 模型 / 技能之后指标往哪走了。
+type evalReport struct {
+	At          string           `json:"at"`
+	Model       string           `json:"model"`
+	Mock        bool             `json:"mock"`
+	CasesFile   string           `json:"cases_file"`
+	Total       int              `json:"total"`
+	Hit         int              `json:"hit"`
+	Accuracy    float64          `json:"accuracy"`
+	HumanRate   float64          `json:"human_rate"`
+	Degraded    int              `json:"degraded"`
+	MinAccuracy float64          `json:"min_accuracy"`
+	Passed      bool             `json:"passed"`
+	Results     []evalCaseResult `json:"results"`
+}
+
+type evalCaseResult struct {
+	SN          string  `json:"sn"`
+	Description string  `json:"description"`
+	Want        string  `json:"want"`
+	Got         string  `json:"got"`
+	Correct     bool    `json:"correct"`
+	Confidence  float64 `json:"confidence"`
+	NeedsHuman  bool    `json:"needs_human"`
+	Degraded    bool    `json:"degraded"`
+	LatencyMS   int64   `json:"latency_ms"`
+	PromptTok   int     `json:"prompt_tokens"`
+	CompleteTok int     `json:"completion_tokens"`
+	CachedTok   int     `json:"cached_tokens"`
+	Skill       string  `json:"skill"`
+	Adherence   float64 `json:"adherence"`
+	Error       string  `json:"error,omitempty"`
+}
+
+func buildReport(results []result, acc, minAcc float64, passed bool, model string, mock bool, casesFile string) evalReport {
+	rep := evalReport{
+		At:          time.Now().UTC().Format(time.RFC3339),
+		Model:       model,
+		Mock:        mock,
+		CasesFile:   casesFile,
+		Total:       len(results),
+		Accuracy:    acc,
+		MinAccuracy: minAcc,
+		Passed:      passed,
+	}
+	for _, r := range results {
+		correct := r.err == nil && r.got == r.Want
+		if correct {
+			rep.Hit++
+		}
+		if r.needsHuman {
+			rep.HumanRate++
+		}
+		if r.degraded {
+			rep.Degraded++
+		}
+		cr := evalCaseResult{
+			SN: r.SN, Description: r.Description, Want: r.Want, Got: r.got,
+			Correct: correct, Confidence: r.confidence, NeedsHuman: r.needsHuman,
+			Degraded: r.degraded, LatencyMS: r.latency.Milliseconds(),
+			PromptTok: r.usage.PromptTokens, CompleteTok: r.usage.CompletionTokens,
+			CachedTok: r.usage.CachedTokens, Skill: r.skillName, Adherence: r.adherence,
+		}
+		if r.err != nil {
+			cr.Error = r.err.Error()
+		}
+		rep.Results = append(rep.Results, cr)
+	}
+	if rep.Total > 0 {
+		rep.HumanRate = float64(rep.HumanRate) / float64(rep.Total)
+	}
+	return rep
+}
+
+// writeReport 写 JSON 报告，自动建父目录。
+func writeReport(path string, rep evalReport) error {
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	raw, err := json.MarshalIndent(rep, "", "  ")
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(path, append(raw, '\n'), 0o644)
 }
 
 func loadCases(path string) ([]evalCase, error) {

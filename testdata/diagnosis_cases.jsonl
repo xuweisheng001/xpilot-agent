@@ -38,3 +38,23 @@
 {"sn":"SN-F2-0003","description":"房间里有一股烧焦的味道排不出去","want":"EXHAUST_FAIL"}
 {"sn":"SN-F2-0003","description":"exhaust fan is dead, no suction at all","want":"EXHAUST_FAIL"}
 {"sn":"SN-F2-0003","description":"filter clogged and air flow dropped","want":"EXHAUST_FAIL"}
+{"sn":"SN-M1-0001","description":"start button lights up but the laser never fires, no output at all","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-P2-0002","description":"开机后红光指示正常，但不出光","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-M1-0001","description":"laser power dropped to zero, no laser beam when test fired","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-P2-0002","description":"faint laser spot barely visible even after cleaning the lens","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-M1-0001","description":"换过电源后依然不出光，测量功率为 0","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-M1-0004","description":"engraving looks blurry at the corners and focus seems off","want":"MIRROR_DIRTY"}
+{"sn":"SN-M1-0004","description":"镜面有污渍，雕刻深浅不一","want":"MIRROR_DIRTY"}
+{"sn":"SN-M1-0004","description":"lens has residue buildup, output is uneven across the bed","want":"MIRROR_DIRTY"}
+{"sn":"SN-M1-0004","description":"同一批板材雕刻效果深浅差别很大，像是镜片脏了","want":"MIRROR_DIRTY"}
+{"sn":"SN-M1-0004","description":"mirror coating looks burnt, edges of cuts are inconsistent","want":"MIRROR_DIRTY"}
+{"sn":"SN-P2-0005","description":"gantry makes a loud rattle and gets stuck halfway through the job","want":"AXIS_STUCK"}
+{"sn":"SN-P2-0005","description":"轴运动卡顿，机器走一半就停住","want":"AXIS_STUCK"}
+{"sn":"SN-P2-0005","description":"axis motor hums but the carriage does not move, belt looks slack","want":"AXIS_STUCK"}
+{"sn":"SN-P2-0005","description":"雕刻定位偏移越来越大，像是皮带打滑","want":"AXIS_STUCK"}
+{"sn":"SN-P2-0005","description":"Y axis jam error keeps popping up after the head returns home","want":"AXIS_STUCK"}
+{"sn":"SN-F2-0003","description":"exhaust fan spins slowly and smoke stays inside the enclosure","want":"EXHAUST_FAIL"}
+{"sn":"SN-F2-0003","description":"排烟风扇声音很大但是烟味散不掉","want":"EXHAUST_FAIL"}
+{"sn":"SN-F2-0003","description":"airflow from the duct is weak, filter is saturated","want":"EXHAUST_FAIL"}
+{"sn":"SN-F2-0003","description":"机器工作时烟很大，排烟口几乎没有吸力","want":"EXHAUST_FAIL"}
+{"sn":"SN-F2-0003","description":"after replacing the exhaust filter smoke still backs up into the room","want":"EXHAUST_FAIL"}
