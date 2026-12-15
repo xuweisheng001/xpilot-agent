@@ -46,7 +46,18 @@ API_TOKEN=xxx ./bin/api &
 | `DB_DSN` | 空 | PostgreSQL 连接串，如 `postgres://u:p@host:5432/xtool?sslmode=disable`（`DB_DRIVER=postgres` 时） |
 | `TEMPORAL_HOST` | `127.0.0.1:7233` | Temporal 地址 |
 | `API_ADDR` | `:8080` | API 监听地址 |
-| `API_TOKEN` | 空（**不鉴权**） | 设置后所有业务端点要求 `Authorization: Bearer <token>` |
+| `API_TOKEN` | 空（**不鉴权**） | 单个 token，视为 admin（兼容旧配置） |
+| `API_TOKENS` | 空 | RBAC：`tok1:viewer,tok2:operator,tok3:admin`（见 `internal/auth`） |
+| `RATE_LIMIT_RPS` | 0（关闭） | 每秒令牌数；多副本请配 `REDIS_ADDR` |
+| `RATE_LIMIT_BURST` | rps×2 | 令牌桶容量 |
+| `REDIS_ADDR` | 空 | 设置后限流走 Redis（多副本共享计数）；未设置用内存版 |
+| `MAX_INFLIGHT` | 0（关闭） | 并发舱壁；实测拐点 50（见 CAPACITY.md §6） |
+| `REQUEST_TIMEOUT_S` | 30 | 请求超时；deadline 会传给下游 |
+| `TEMPORAL_BREAKER_FAILURES` | 0（关闭） | Temporal 连续失败 N 次后熔断 → 503 |
+| `TEMPORAL_BREAKER_COOLDOWN_S` | 30 | Temporal 熔断冷却期 |
+| `LLM_BREAKER_FAILURES` | 0（关闭） | 模型连续失败 N 次后熔断 |
+| `LLM_BREAKER_COOLDOWN_S` | 30 | 模型熔断冷却期 |
+| `LLM_FALLBACK_MODEL` | 空 | 主模型失败时降级到的模型 |
 | `LLM_BASE_URL` | 空 | OpenAI 兼容端点；空则走离线桩 |
 | `LLM_MODEL` | 空 | 模型名 |
 | `LLM_API_KEY` | 空 | |
