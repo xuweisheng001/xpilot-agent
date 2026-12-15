@@ -239,35 +239,33 @@ func withAuth(log *slog.Logger, next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		role, tok, ok := pol.Authenticate(r)
+		ident, ok := pol.Authenticate(r)
 		if !ok {
-			audit(r, "", "auth", r.URL.Path, "denied", "")
+			audit(r, "", "auth", r.URL.Path, "denied", "invalid_or_expired_token")
 			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
 			return
 		}
 		need := requiredRole(r.Method, r.URL.Path)
-		if !auth.Allow(role, need) {
-			audit(r, actorOf(role, tok), "auth", r.URL.Path, "forbidden", "")
+		if !auth.Allow(ident.Role, need) {
+			audit(r, ident.Actor(), "auth", r.URL.Path, "forbidden", "")
 			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), actorKey{}, actorOf(role, tok))))
+		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), actorKey{}, ident)))
 	})
 }
 
 type actorKey struct{}
 
-// actorOf 把角色和 token 前缀拼成审计主体的名字——不存完整 token。
-func actorOf(role auth.Role, tok string) string {
-	if len(tok) > 4 {
-		tok = tok[:4]
-	}
-	return string(role) + ":" + tok
+// identityFrom 取出鉴权后的身份（没走 withAuth 时 ok=false）。
+func identityFrom(r *http.Request) (auth.Identity, bool) {
+	v, ok := r.Context().Value(actorKey{}).(auth.Identity)
+	return v, ok
 }
 
 func actorFrom(r *http.Request) string {
-	if v, ok := r.Context().Value(actorKey{}).(string); ok {
-		return v
+	if id, ok := identityFrom(r); ok {
+		return id.Actor()
 	}
 	return "anonymous"
 }
@@ -361,6 +359,12 @@ func startHandler(c workflowAPI) http.HandlerFunc {
 			http.Error(w, "bad json", http.StatusBadRequest)
 			return
 		}
+		// 行级权限：token 的 scopes 限定了可操作的 S/N
+		if id, ok := identityFrom(r); ok && !id.CanAccessSN(req.SN) {
+			audit(r, id.Actor(), "workorder.create", req.SN, "forbidden_scope", "")
+			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
+			return
+		}
 		caseNo := "CASE-" + time.Now().Format("20060102-150405.000")
 		in := model.Input{
 			CaseNo:      caseNo,
@@ -399,6 +403,12 @@ func queryHandler(c workflowAPI) http.HandlerFunc {
 		var res model.Result
 		if err := resp.Get(&res); err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		// 行级权限：只能看自己 scopes 里的设备
+		if id, ok := identityFrom(r); ok && !id.CanAccessSN(res.SN) {
+			audit(r, id.Actor(), "workorder.query", res.CaseNo, "forbidden_scope", "sn="+res.SN)
+			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
 			return
 		}
 		writeJSON(w, res)

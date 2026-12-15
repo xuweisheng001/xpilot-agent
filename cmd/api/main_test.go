@@ -542,3 +542,45 @@ func (f *failingWF) SignalWorkflow(context.Context, string, string, string, inte
 	f.calls++
 	return f.err
 }
+
+// 行级权限：scoped token 只能操作 scopes 里的 S/N；过期 token 401。
+func TestRBACScopeAndExpiry(t *testing.T) {
+	past := time.Now().Add(-time.Hour).Unix()
+	t.Setenv("API_TOKEN", "")
+	t.Setenv("API_TOKENS", "scoped:operator:bob:SN-M1-0001:2099-01-01T00:00:00Z,expired:viewer:::1700000000")
+
+	wf := &fakeWF{queryResult: model.Result{CaseNo: "C1", SN: "SN-M1-0001"}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /workorders", startHandler(wf))
+	mux.HandleFunc("GET /workorders/{no}", queryHandler(wf))
+	h := withAuth(discardLog(), mux)
+
+	do := func(method, path, tok, body string) int {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code
+	}
+
+	if c := do("POST", "/workorders", "scoped", `{"sn":"SN-M1-0001"}`); c != 200 {
+		t.Fatalf("范围内 S/N 创建应 200，实际 %d", c)
+	}
+	if c := do("POST", "/workorders", "scoped", `{"sn":"SN-F2-0003"}`); c != 403 {
+		t.Fatalf("范围外 S/N 创建应 403，实际 %d", c)
+	}
+	if c := do("GET", "/workorders/C1", "scoped", ""); c != 200 {
+		t.Fatalf("范围内 S/N 查询应 200，实际 %d", c)
+	}
+	// 查询结果换成范围外的 S/N
+	wf.queryResult = model.Result{CaseNo: "C2", SN: "SN-F2-0003"}
+	if c := do("GET", "/workorders/C2", "scoped", ""); c != 403 {
+		t.Fatalf("范围外 S/N 查询应 403，实际 %d", c)
+	}
+	if c := do("GET", "/workorders/C1", "expired", ""); c != 401 {
+		t.Fatalf("过期 token 应 401，实际 %d", c)
+	}
+	_ = past
+}
