@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -125,6 +126,42 @@ func Timeout(h http.Handler, d time.Duration) http.Handler {
 	return http.TimeoutHandler(h, d, `{"error":"request_timeout"}`)
 }
 
+// normalizePath 把路径里的 ID 段替换成 {id}，避免指标 label 基数爆炸。
+// 例：/workorders/CASE-20261215-081810.013 → /workorders/{id}
+func normalizePath(p string) string {
+	segs := strings.Split(p, "/")
+	for i, s := range segs {
+		if looksLikeID(s) {
+			segs[i] = "{id}"
+		}
+	}
+	return strings.Join(segs, "/")
+}
+
+func looksLikeID(s string) bool {
+	if s == "" {
+		return false
+	}
+	hasDigit := false
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			hasDigit = true
+			break
+		}
+	}
+	// 数字段，或"长度≥6 且含数字"的混合串（如 CASE-2026...、uuid 片段）
+	return hasDigit && (len(s) >= 6 || allDigits(s))
+}
+
+func allDigits(s string) bool {
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return len(s) > 0
+}
+
 // ---- 可观测：访问日志 + 指标 + 请求 ID ----
 
 type statusRecorder struct {
@@ -151,9 +188,12 @@ func Instrument(m *metrics.Metrics, log *slog.Logger, next http.Handler) http.Ha
 		next.ServeHTTP(rec, r)
 		dur := time.Since(start)
 
+		// r.Pattern 由 ServeMux 设置，但中间件链里的 r.WithContext 会拷贝请求，
+		// 外层中间件拿不到（实测 compose 里 label 变成了含 case_no 的原始路径）。
+		// 兜底做一个归一化：把看起来像 ID 的段替换掉，避免基数爆炸。
 		pattern := r.Pattern
 		if pattern == "" {
-			pattern = r.URL.Path
+			pattern = r.Method + " " + normalizePath(r.URL.Path)
 		}
 		labels := map[string]string{
 			"method": r.Method,

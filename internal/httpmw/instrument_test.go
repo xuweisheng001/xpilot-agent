@@ -35,6 +35,20 @@ func TestMetricsFormat(t *testing.T) {
 	}
 }
 
+func TestNormalizePath(t *testing.T) {
+	cases := map[string]string{
+		"/workorders/CASE-20261215-081810.013":    "/workorders/{id}",
+		"/workorders/CASE-1/signals/human_review": "/workorders/{id}/signals/human_review",
+		"/healthz":       "/healthz",
+		"/workorders/42": "/workorders/{id}",
+	}
+	for in, want := range cases {
+		if got := normalizePath(in); got != want {
+			t.Errorf("%q → %q，期望 %q", in, got, want)
+		}
+	}
+}
+
 func TestInstrumentRecordsRequestIDAndMetrics(t *testing.T) {
 	m := metrics.New()
 	mux := http.NewServeMux()

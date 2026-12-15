@@ -62,6 +62,7 @@ services:
       DB_DRIVER: postgres
       DB_DSN: postgres://temporal:temporal@postgres:5432/xtool?sslmode=disable
       API_TOKEN: ${API_TOKEN:-}
+      API_TOKENS: ${API_TOKENS:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
