@@ -47,3 +47,27 @@
 8. **教训** —— 可以迁移到其他系统的经验
 
 数字一律标注来源：`【实测】` / `【假设】` / `【源】`（引自需求文档）。
+
+---
+
+## 生产化文档
+
+| 文档 | 内容 |
+|---|---|
+| [RELEASE.md](RELEASE.md) | 部署方式、环境变量表、发布检查清单、回滚、已知限制 |
+| [RUNBOOK.md](RUNBOOK.md) | 告警速查、高频处置流程、备份恢复、巡检、变更纪律 |
+| [DRILL.md](DRILL.md) | 6 个故障演练场景（注入方式 + 预期行为 + 对应测试） |
+| [CAPACITY.md](CAPACITY.md) | 压测基线、瓶颈分析、扩容路径 |
+
+## 生产化八个维度（执行记录）
+
+| # | 维度 | 做了什么 | 对应代码/文档 |
+|---|---|---|---|
+| 1 | 数据层 | PostgreSQL 双驱动 + schema 迁移版本 + 备份 | `internal/store/schema.go` |
+| 2 | 可靠性 | 令牌桶限流、请求超时、LLM 熔断器 | `internal/httpmw`、`internal/llm/breaker.go` |
+| 3 | 可观测 | Prometheus `/metrics`、访问日志、请求 ID | `internal/metrics`、`httpmw.Instrument` |
+| 4 | 安全合规 | RBAC（viewer/operator/admin）、PII 脱敏、审计日志 | `internal/auth`、`internal/redact` |
+| 5 | 成本 | token 指标、预算超限指标、模型降级链 | `metrics.Default`、`llm.Fallback` |
+| 6 | 质量 | 评测集 16→40、`-min-accuracy` 门禁、故障演练 | `testdata/`、`docs/DRILL.md` |
+| 7 | 运维 | RUNBOOK + K8s 清单 | `docs/RUNBOOK.md`、`deploy/k8s.yaml` |
+| 8 | 容量 | 压测工具 + 基线数据 + 扩容路径 | `cmd/load`、`docs/CAPACITY.md` |

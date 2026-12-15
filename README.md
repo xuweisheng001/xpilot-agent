@@ -666,3 +666,18 @@ curl localhost:8080/healthz  # {"status":"ok","db":"ok"}
 | 配置外置 | `DB_PATH` / `TEMPORAL_HOST` / `LLM_*` / `API_TOKEN` 全部走环境变量 |
 
 完整的环境变量表、发布检查清单、回滚方式、已知限制见 [docs/RELEASE.md](docs/RELEASE.md)。
+
+## 19. 生产化（八个维度）
+
+```bash
+# 1 数据层：PostgreSQL（DB_DRIVER=postgres）+ 版本化迁移 + 备份
+# 2 可靠性：限流（RATE_LIMIT_RPS）+ 请求超时 + LLM 熔断（LLM_BREAKER_FAILURES）
+# 3 可观测：GET /metrics（Prometheus 文本）+ 访问日志 + X-Request-Id
+# 4 安全：RBAC（API_TOKENS="tok:role,..."）+ PII 脱敏 + 审计（GET /audit）
+# 5 成本：token 指标 / 预算超限告警 / LLM_FALLBACK_MODEL 降级链
+# 6 质量：评测集 40 条 + -min-accuracy 门禁 + docs/DRILL.md 故障演练
+# 7 运维：docs/RUNBOOK.md + deploy/k8s.yaml
+# 8 容量：cmd/load 压测 + docs/CAPACITY.md 基线
+```
+
+细节见 [docs/README.md](docs/README.md) 的「生产化八个维度」表。
