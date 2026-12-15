@@ -66,7 +66,7 @@
 |---|---|---|---|
 | 1 | 数据层 | PostgreSQL 双驱动 + schema 迁移版本 + 备份 | `internal/store/schema.go` |
 | 2 | 可靠性 | 令牌桶限流、请求超时、LLM 熔断器 | `internal/httpmw`、`internal/llm/breaker.go` |
-| 3 | 可观测 | Prometheus `/metrics`、访问日志、请求 ID | `internal/metrics`、`httpmw.Instrument` |
+| 3 | 可观测 | `/metrics`（counter + histogram 分桶 + 派生比率 + runtime + Temporal 队列）、8 条告警 + Grafana 看板、OTel trace（HTTP→Temporal→Activity）+ Jaeger、访问日志分级/采样、admin 专属 pprof | `internal/metrics`、`internal/httpmw`、`internal/tracing`、`deploy/prometheus-rules.yml`、`deploy/grafana-dashboard.json` |
 | 4 | 安全合规 | RBAC（viewer/operator/admin）、PII 脱敏、审计日志 | `internal/auth`、`internal/redact` |
 | 5 | 成本 | token 指标、预算超限指标、模型降级链 | `metrics.Default`、`llm.Fallback` |
 | 6 | 质量 | 评测集 16→40、`-min-accuracy` 门禁、故障演练 | `testdata/`、`docs/DRILL.md` |
