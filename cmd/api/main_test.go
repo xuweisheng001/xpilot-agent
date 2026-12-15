@@ -584,3 +584,70 @@ func TestRBACScopeAndExpiry(t *testing.T) {
 	}
 	_ = past
 }
+
+// token 生命周期：admin 签发 → 新 token 可用 → 吊销 → 401。
+func TestTokenLifecycle(t *testing.T) {
+	t.Setenv("API_TOKEN", "")
+	t.Setenv("API_TOKENS", "adm:admin")
+
+	st := newStore(t)
+	wf := &fakeWF{queryResult: model.Result{CaseNo: "C1", SN: "SN-M1-0001"}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /admin/tokens", tokenCreateHandler(st))
+	mux.HandleFunc("POST /admin/tokens/{id}/revoke", tokenRevokeHandler(st))
+	mux.HandleFunc("GET /workorders/{no}", queryHandler(wf))
+	h := withAuthFor(discardLog(), st, mux)
+
+	do := func(method, path, tok, body string) (int, string) {
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		if tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec.Code, rec.Body.String()
+	}
+
+	// 非 admin 不能签发
+	if c, _ := do("POST", "/admin/tokens", "", `{"role":"viewer"}`); c != 401 {
+		t.Fatalf("未鉴权应 401，实际 %d", c)
+	}
+
+	code, body := do("POST", "/admin/tokens", "adm", `{"role":"viewer","subject":"bob"}`)
+	if code != 200 {
+		t.Fatalf("admin 签发应 200，实际 %d: %s", code, body)
+	}
+	var created struct {
+		ID    int64  `json:"id"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal([]byte(body), &created); err != nil || created.Token == "" {
+		t.Fatalf("响应不对: %s", body)
+	}
+
+	if c, _ := do("GET", "/workorders/C1", created.Token, ""); c != 200 {
+		t.Fatalf("新 token 应可用，实际 %d", c)
+	}
+
+	// 吊销后立刻 401
+	if c, _ := do("POST", "/admin/tokens/"+itoa64(created.ID)+"/revoke", "adm", ""); c != 200 {
+		t.Fatalf("吊销应 200，实际 %d", c)
+	}
+	if c, _ := do("GET", "/workorders/C1", created.Token, ""); c != 401 {
+		t.Fatalf("吊销后应 401，实际 %d", c)
+	}
+}
+
+func itoa64(n int64) string {
+	if n == 0 {
+		return "0"
+	}
+	var buf [20]byte
+	i := len(buf)
+	for n > 0 {
+		i--
+		buf[i] = byte('0' + n%10)
+		n /= 10
+	}
+	return string(buf[i:])
+}

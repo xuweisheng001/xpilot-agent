@@ -85,6 +85,10 @@ func main() {
 	mux.HandleFunc("GET /debug/pprof/trace", pprof.Trace)
 	mux.HandleFunc("GET /metrics", metricsHandler(m))
 	mux.HandleFunc("GET /audit", auditListHandler(env.Store))
+	// token 管理（仅 admin，见 requiredRole）
+	mux.HandleFunc("POST /admin/tokens", tokenCreateHandler(env.Store))
+	mux.HandleFunc("GET /admin/tokens", tokenListHandler(env.Store))
+	mux.HandleFunc("POST /admin/tokens/{id}/revoke", tokenRevokeHandler(env.Store))
 	auditOut = env.Store
 	mux.HandleFunc("POST /ask", askHandler(env.Store, env.Rules))
 	wf := withBreaker(c, intFromEnv("TEMPORAL_BREAKER_FAILURES"), time.Duration(intFromEnv("TEMPORAL_BREAKER_COOLDOWN_S"))*time.Second)
@@ -92,7 +96,7 @@ func main() {
 	mux.HandleFunc("GET /workorders/{no}", queryHandler(wf))
 	mux.HandleFunc("POST /workorders/{no}/signals/{name}", signalHandler(wf))
 
-	handler := withAuth(log, mux)
+	handler := withAuthFor(log, env.Store, mux)
 	// 限流：有 REDIS_ADDR 用 Redis（多副本共享计数），否则用内存（单实例）
 	if rl := httpmw.EnvRedisLimiter(os.Getenv); rl != nil {
 		handler = rl.Middleware(log, handler)
@@ -231,7 +235,16 @@ func healthzHandler(st *store.Store) http.HandlerFunc {
 // 配置 API_TOKENS="token:role,..."；兼容旧的 API_TOKEN（视为 admin）。
 // 没有配置任何 token 时放行（本地开发），但打 WARN。
 func withAuth(log *slog.Logger, next http.Handler) http.Handler {
+	return withAuthFor(log, nil, next)
+}
+
+// withAuthFor 同 withAuth，但注入 DB token 查找（测试可传 nil）。
+func withAuthFor(log *slog.Logger, envStore *store.Store, next http.Handler) http.Handler {
 	pol := auth.FromEnv(func(k string) string { return secret.String(k) })
+	// 运行时签发的 token 从 DB 查（env 的 API_TOKENS 是引导用）
+	if envStore != nil {
+		pol.SetDynamic(dynamicLookup(envStore))
+	}
 	if !pol.Enabled() {
 		log.Warn("未设置 API_TOKEN / API_TOKENS：接口处于无鉴权状态，不要暴露到公网")
 		return next
@@ -276,7 +289,7 @@ func actorFrom(r *http.Request) string {
 // requiredRole 按方法/路径给出最低角色。
 func requiredRole(method, path string) auth.Role {
 	switch {
-	case strings.HasPrefix(path, "/audit"), strings.HasPrefix(path, "/debug/"):
+	case strings.HasPrefix(path, "/audit"), strings.HasPrefix(path, "/debug/"), strings.HasPrefix(path, "/admin/"):
 		return auth.RoleAdmin
 	case method == http.MethodGet:
 		return auth.RoleViewer

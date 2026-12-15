@@ -13,6 +13,7 @@
 package auth
 
 import (
+	"context"
 	"net/http"
 	"strconv"
 	"strings"
@@ -86,10 +87,18 @@ type entry struct {
 	expires time.Time
 }
 
-// Policy 是 token → 身份 的映射。
+// DynamicLookup 是运行时 token 查找（由 DB 签发的 token 走这里）。
+type DynamicLookup func(ctx context.Context, token string) (Identity, bool)
+
+// Policy 是 token → 身份 的映射。env 里的 API_TOKENS 是引导用；
+// 日常签发/吊销走 SetDynamic 注入的查找（DB 表 api_tokens）。
 type Policy struct {
-	tokens map[string]entry
+	tokens  map[string]entry
+	dynamic DynamicLookup
 }
+
+// SetDynamic 注入运行时 token 查找（env 里找不到时才会调）。
+func (p *Policy) SetDynamic(fn DynamicLookup) { p.dynamic = fn }
 
 // New 构造策略（兼容旧调用：token→role，全部不过期、不限范围）。
 func New(m map[string]Role) *Policy {
@@ -172,21 +181,28 @@ func (p *Policy) Authenticate(r *http.Request) (Identity, bool) {
 		return Identity{}, false
 	}
 	tok := strings.TrimSpace(h[len(prefix):])
-	e, ok := p.tokens[tok]
-	if !ok {
-		return Identity{}, false
+
+	if e, ok := p.tokens[tok]; ok {
+		id := Identity{
+			Role:      e.role,
+			Subject:   e.subject,
+			Scopes:    e.scopes,
+			ExpiresAt: e.expires,
+			Token:     tok,
+		}
+		if id.Expired(time.Now()) {
+			return Identity{}, false
+		}
+		return id, true
 	}
-	id := Identity{
-		Role:      e.role,
-		Subject:   e.subject,
-		Scopes:    e.scopes,
-		ExpiresAt: e.expires,
-		Token:     tok,
+
+	// env 引导 token 没命中 → 查运行时签发的 token（DB）
+	if p.dynamic != nil {
+		if id, ok := p.dynamic(r.Context(), tok); ok && !id.Expired(time.Now()) {
+			return id, true
+		}
 	}
-	if id.Expired(time.Now()) {
-		return Identity{}, false
-	}
-	return id, true
+	return Identity{}, false
 }
 
 // Allow 判断角色是否满足所需最低角色。

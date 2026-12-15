@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"context"
 	"net/http"
 	"testing"
 	"time"
@@ -147,4 +148,24 @@ func itoa(n int64) string {
 		buf[i] = '-'
 	}
 	return string(buf[i:])
+}
+
+func TestDynamicLookup(t *testing.T) {
+	p := FromEnv(env(map[string]string{"API_TOKENS": "envtok:viewer"}))
+	p.SetDynamic(func(_ context.Context, tok string) (Identity, bool) {
+		if tok == "dbtok" {
+			return Identity{Role: RoleOperator, Subject: "db-user", Token: tok}, true
+		}
+		return Identity{}, false
+	})
+	if id, ok := p.Authenticate(req("Bearer dbtok")); !ok || id.Role != RoleOperator || id.Subject != "db-user" {
+		t.Fatalf("动态 token 应通过: %+v ok=%v", id, ok)
+	}
+	if _, ok := p.Authenticate(req("Bearer nope")); ok {
+		t.Fatal("都没有命中应拒绝")
+	}
+	// env 里的仍然优先
+	if id, ok := p.Authenticate(req("Bearer envtok")); !ok || id.Role != RoleViewer {
+		t.Fatal("env token 应仍有效")
+	}
 }

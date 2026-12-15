@@ -137,3 +137,31 @@ func TestAuditAppendOnlyAndChain(t *testing.T) {
 		t.Fatalf("应检测到第 2 行被篡改，实际 n=%d err=%v", n, err)
 	}
 }
+
+func TestTokensCRUD(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+
+	id, err := s.CreateToken(ctx, store.APIToken{TokenHash: "h1", Role: "viewer", Subject: "bob", Scopes: "SN-1|SN-2", ExpiresTS: 0})
+	if err != nil || id == 0 {
+		t.Fatalf("CreateToken: id=%d err=%v", id, err)
+	}
+	rec, ok, err := s.LookupToken(ctx, "h1")
+	if err != nil || !ok || rec.Role != "viewer" || rec.Subject != "bob" || rec.Scopes != "SN-1|SN-2" || rec.Revoked {
+		t.Fatalf("LookupToken 不对: %+v ok=%v err=%v", rec, ok, err)
+	}
+	if _, ok, _ := s.LookupToken(ctx, "nope"); ok {
+		t.Fatal("不存在的 hash 应返回 ok=false")
+	}
+	if err := s.RevokeToken(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	rec, _, _ = s.LookupToken(ctx, "h1")
+	if !rec.Revoked {
+		t.Fatal("吊销后 Revoked 应为 true")
+	}
+	rows, err := s.ListTokens(ctx)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("ListTokens: %v len=%d", err, len(rows))
+	}
+}
