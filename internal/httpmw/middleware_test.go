@@ -1,6 +1,7 @@
 package httpmw
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -85,9 +86,78 @@ func TestTimeout(t *testing.T) {
 	}
 }
 
+func TestRateLimiterSweepsIdleBuckets(t *testing.T) {
+	l := NewRateLimiter(10, 10)
+	now := time.Unix(0, 0)
+	l.now = func() time.Time { return now }
+
+	for i := 0; i < 5; i++ {
+		l.Allow(fmt.Sprintf("k%d", i))
+	}
+	if len(l.buckets) != 5 {
+		t.Fatalf("应有 5 个桶，实际 %d", len(l.buckets))
+	}
+
+	// 11 分钟后：全部桶都超过 idleTTL，下一次 Allow 会触发清扫
+	now = now.Add(11 * time.Minute)
+	l.Allow("fresh")
+	if _, stale := l.buckets["k0"]; stale {
+		t.Fatal("空闲超过 idleTTL 的桶应被清理")
+	}
+	if len(l.buckets) != 1 {
+		t.Fatalf("清扫后应只剩 1 个桶，实际 %d", len(l.buckets))
+	}
+}
+
 func TestEnvRateLimiterDisabled(t *testing.T) {
 	l := EnvRateLimiter(func(string) string { return "" })
 	if l != nil {
 		t.Fatal("未配置 RATE_LIMIT_RPS 时应返回 nil（不限制）")
 	}
+}
+
+// 超时中间件必须把 deadline 传给 handler（这样下游调用能感知并取消）。
+func TestTimeoutPropagatesDeadline(t *testing.T) {
+	var hasDeadline bool
+	h := Timeout(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, hasDeadline = r.Context().Deadline()
+	}), 2*time.Second)
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/x", nil))
+	if !hasDeadline {
+		t.Fatal("handler 的 ctx 应带 deadline")
+	}
+}
+
+func TestBulkhead(t *testing.T) {
+	release := make(chan struct{})
+	entered := make(chan struct{})
+	h := Bulkhead(1, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/slow" {
+			close(entered)
+			<-release
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	// 第一个请求占住唯一的槽位
+	go h.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest("GET", "/slow", nil))
+	<-entered
+
+	// 第二个请求应立刻 503
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/workorders", nil))
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("舱壁打满应 503，实际 %d", rec.Code)
+	}
+
+	// 探针不占舱壁
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/healthz", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("healthz 应免舱壁，实际 %d", rec.Code)
+	}
+
+	close(release)
 }

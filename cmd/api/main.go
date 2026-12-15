@@ -18,6 +18,7 @@ import (
 
 	"xtool/agent-mvp/internal/app"
 	"xtool/agent-mvp/internal/auth"
+	"xtool/agent-mvp/internal/breaker"
 	"xtool/agent-mvp/internal/httpmw"
 	"xtool/agent-mvp/internal/metrics"
 	"xtool/agent-mvp/internal/model"
@@ -57,14 +58,23 @@ func main() {
 	mux.HandleFunc("GET /audit", auditListHandler(env.Store))
 	auditOut = env.Store
 	mux.HandleFunc("POST /ask", askHandler(env.Store, env.Rules))
-	mux.HandleFunc("POST /workorders", startHandler(c))
-	mux.HandleFunc("GET /workorders/{no}", queryHandler(c))
-	mux.HandleFunc("POST /workorders/{no}/signals/{name}", signalHandler(c))
+	wf := withBreaker(c, intFromEnv("TEMPORAL_BREAKER_FAILURES"), time.Duration(intFromEnv("TEMPORAL_BREAKER_COOLDOWN_S"))*time.Second)
+	mux.HandleFunc("POST /workorders", startHandler(wf))
+	mux.HandleFunc("GET /workorders/{no}", queryHandler(wf))
+	mux.HandleFunc("POST /workorders/{no}/signals/{name}", signalHandler(wf))
 
 	handler := withAuth(log, mux)
-	if rl := httpmw.EnvRateLimiter(os.Getenv); rl != nil {
+	// 限流：有 REDIS_ADDR 用 Redis（多副本共享计数），否则用内存（单实例）
+	if rl := httpmw.EnvRedisLimiter(os.Getenv); rl != nil {
+		handler = rl.Middleware(log, handler)
+		log.Info("rate limiter enabled (redis)", "rps", os.Getenv("RATE_LIMIT_RPS"))
+	} else if rl := httpmw.EnvRateLimiter(os.Getenv); rl != nil {
 		handler = rl.Middleware(handler)
-		log.Info("rate limiter enabled", "rps", os.Getenv("RATE_LIMIT_RPS"), "burst", os.Getenv("RATE_LIMIT_BURST"))
+		log.Info("rate limiter enabled (memory)", "rps", os.Getenv("RATE_LIMIT_RPS"), "burst", os.Getenv("RATE_LIMIT_BURST"))
+	}
+	if n := intFromEnv("MAX_INFLIGHT"); n > 0 {
+		handler = httpmw.Bulkhead(n, handler)
+		log.Info("bulkhead enabled", "max_inflight", n)
 	}
 	if d := timeoutFromEnv(); d > 0 {
 		handler = httpmw.Timeout(handler, d)
@@ -285,7 +295,7 @@ func startHandler(c workflowAPI) http.HandlerFunc {
 			TaskQueue: app.TaskQueue,
 		}, workflow.WorkOrder, in)
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			http.Error(w, err.Error(), statusFor(err))
 			return
 		}
 		audit(r, "", "workorder.create", caseNo, "ok", "sn="+req.SN)
@@ -298,6 +308,11 @@ func queryHandler(c workflowAPI) http.HandlerFunc {
 		no := r.PathValue("no")
 		resp, err := c.QueryWorkflow(r.Context(), "wo:"+no, "", workflow.QueryState)
 		if err != nil {
+			// 熔断 → 503（可重试）；查无此单 → 404（保持原语义）
+			if errors.Is(err, breaker.ErrOpen) {
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusNotFound)
 			return
 		}
@@ -336,12 +351,17 @@ func signalHandler(c workflowAPI) http.HandlerFunc {
 
 		if err := c.SignalWorkflow(r.Context(), "wo:"+no, "", name, payload); err != nil {
 			audit(r, "", "signal."+name, no, "error", err.Error())
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			http.Error(w, err.Error(), statusFor(err))
 			return
 		}
 		audit(r, "", "signal."+name, no, "ok", "")
 		writeJSON(w, map[string]any{"ok": true})
 	}
+}
+
+func intFromEnv(key string) int {
+	v, _ := strconv.Atoi(os.Getenv(key))
+	return v
 }
 
 // timeoutFromEnv 读 REQUEST_TIMEOUT_S，未设置时默认 30s。
@@ -355,6 +375,14 @@ func timeoutFromEnv() time.Duration {
 		}
 	}
 	return 30 * time.Second
+}
+
+// statusFor 把下游熔断映射成 503（可重试），其余返回 500。
+func statusFor(err error) int {
+	if errors.Is(err, breaker.ErrOpen) {
+		return http.StatusServiceUnavailable
+	}
+	return http.StatusInternalServerError
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

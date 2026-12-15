@@ -26,12 +26,20 @@ type bucket struct {
 
 // RateLimiter 是按 key 的令牌桶。key 取 Authorization 头或用 client IP。
 type RateLimiter struct {
-	mu      sync.Mutex
-	buckets map[string]*bucket
-	rate    float64 // 每秒补充多少 token
-	burst   float64 // 桶容量（允许的突发）
-	now     func() time.Time
+	mu        sync.Mutex
+	buckets   map[string]*bucket
+	rate      float64 // 每秒补充多少 token
+	burst     float64 // 桶容量（允许的突发）
+	now       func() time.Time
+	lastSweep time.Time
 }
+
+// 空闲桶的回收条件：超过 idleTTL 没被访问过的 key 会被清掉。
+// 不清理的话，长期运行后 map 会随 key 数无限增长（每个不同 token/IP 一条）。
+const (
+	bucketIdleTTL  = 10 * time.Minute
+	bucketSweepGap = time.Minute
+)
 
 // NewRateLimiter 构造限流器。rate/ burst 为 0 时返回 nil（表示不限制）。
 func NewRateLimiter(rate, burst float64) *RateLimiter {
@@ -58,6 +66,18 @@ func (l *RateLimiter) Allow(key string) bool {
 	defer l.mu.Unlock()
 
 	now := l.now()
+	if l.lastSweep.IsZero() {
+		l.lastSweep = now
+	}
+	// 定期清扫：只在有请求时顺带做，不需要额外 goroutine
+	if now.Sub(l.lastSweep) >= bucketSweepGap {
+		l.lastSweep = now
+		for k, bb := range l.buckets {
+			if now.Sub(bb.last) > bucketIdleTTL {
+				delete(l.buckets, k)
+			}
+		}
+	}
 	b, ok := l.buckets[key]
 	if !ok {
 		b = &bucket{tokens: l.burst, last: now}
@@ -76,8 +96,6 @@ func (l *RateLimiter) Allow(key string) bool {
 		b.tokens--
 		return true
 	}
-	// 注：buckets 不做主动清理——单机 QPS 下的 key 数量有限；
-	// 真要长期跑，加一个按 last 时间的定期清扫即可。
 	return false
 }
 
@@ -209,6 +227,34 @@ func Instrument(m *metrics.Metrics, log *slog.Logger, next http.Handler) http.Ha
 			log.Info("http_request",
 				"request_id", id, "method", r.Method, "path", r.URL.Path,
 				"status", rec.status, "dur_ms", dur.Milliseconds())
+		}
+	})
+}
+
+// ---- 并发舱壁（bulkhead） ----
+
+// Bulkhead 限制同时在处理的请求数：满了直接 503，而不是让请求无限堆积。
+//
+// 和限流（速率）的区别：限流管"每秒多少"，舱壁管"同时多少"。
+// 慢请求占满 goroutine 时，两者都需要。
+// /healthz 与 /metrics 不占舱壁——否则打满时探针失败会被 k8s 重启。
+func Bulkhead(max int, next http.Handler) http.Handler {
+	if max <= 0 {
+		return next
+	}
+	sem := make(chan struct{}, max)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		select {
+		case sem <- struct{}{}:
+			defer func() { <-sem }()
+			next.ServeHTTP(w, r)
+		default:
+			w.Header().Set("Retry-After", "1")
+			http.Error(w, `{"error":"too_many_inflight"}`, http.StatusServiceUnavailable)
 		}
 	})
 }

@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"go.temporal.io/sdk/client"
 	"go.temporal.io/sdk/converter"
@@ -492,4 +493,50 @@ func TestAuditWrittenOnCreate(t *testing.T) {
 	if e.Action != "workorder.create" || e.Result != "ok" || !strings.Contains(e.Meta, "SN-M1-0001") {
 		t.Fatalf("审计内容不对: %+v", e)
 	}
+}
+
+// Temporal 连续失败触发熔断后，handler 应返回 503（可重试），而不是继续等超时。
+func TestBreakerOnTemporalFailure(t *testing.T) {
+	t.Setenv("API_TOKEN", "")
+	fe := &failingWF{err: errors.New("temporal down")}
+	wf := withBreaker(fe, 2, 30*time.Second)
+	h := startHandler(wf)
+
+	body := `{"sn":"SN-M1-0001","description":"laser no output"}`
+	for i := 0; i < 2; i++ { // 前两次失败，达到阈值
+		req := httptest.NewRequest("POST", "/workorders", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		h(rec, req)
+		if rec.Code != http.StatusInternalServerError {
+			t.Fatalf("第 %d 次应 500，实际 %d", i+1, rec.Code)
+		}
+	}
+	// 第三次：熔断中 → 503，且不再打到 Temporal
+	req := httptest.NewRequest("POST", "/workorders", strings.NewReader(body))
+	rec := httptest.NewRecorder()
+	h(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("熔断后应 503，实际 %d", rec.Code)
+	}
+	if fe.calls != 2 {
+		t.Fatalf("熔断期间不应再调用 Temporal，实际调用 %d 次", fe.calls)
+	}
+}
+
+type failingWF struct {
+	err   error
+	calls int
+}
+
+func (f *failingWF) ExecuteWorkflow(context.Context, client.StartWorkflowOptions, interface{}, ...interface{}) (client.WorkflowRun, error) {
+	f.calls++
+	return nil, f.err
+}
+func (f *failingWF) QueryWorkflow(context.Context, string, string, string, ...interface{}) (converter.EncodedValue, error) {
+	f.calls++
+	return nil, f.err
+}
+func (f *failingWF) SignalWorkflow(context.Context, string, string, string, interface{}) error {
+	f.calls++
+	return f.err
 }
