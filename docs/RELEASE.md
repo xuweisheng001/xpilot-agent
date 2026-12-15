@@ -102,3 +102,17 @@ API_TOKEN=xxx ./bin/api &
 | **`temporal server start-dev` 是开发模式** | 内存持久化，重启丢数据 | 生产用 Temporal Cloud 或自建集群（compose 里用的是 auto-setup + Postgres） |
 | **无 schema 版本管理** | 建表是 `CREATE TABLE IF NOT EXISTS`，加列需手工 | 小版本够用；要演进就引入迁移工具 |
 | **无 OTel** | 只有 slog 结构化日志 + trace_id | 计划内（见 README 第 7 节"已知省略"） |
+
+---
+
+## 6. 验证记录（本机实测，2026-12-15）
+
+| 项 | 结果 |
+|---|---|
+| `docker build -t xtool-agent-mvp:dev .` | ✅ 多阶段构建成功（golang:1.26-alpine → alpine:3.20） |
+| `docker compose up -d` | ✅ 四个容器起来，api / postgres `healthy` |
+| `GET /healthz` | ✅ `{"db":"ok","status":"ok"}` |
+| 无 token 调 `/workorders` | ✅ 401 |
+| 带 token 建单 → 查询 → 发 3 个信号 | ✅ 最终 `node=done / path=repair / warranty / total=0` |
+
+> 注：compose 里 LLM 未配置时自动走离线桩。要接真模型，在 `.env` 填 `LLM_*` 再 `docker compose up -d`。
