@@ -64,6 +64,7 @@ type result struct {
 func main() {
 	mock := flag.Bool("mock", false, "用离线桩跑评测链路（不调用外部模型）")
 	recall := flag.Bool("recall", true, "是否启用情景记忆召回（用于 A/B 对比）")
+	minAcc := flag.Float64("min-accuracy", 0, "最低准确率（0-1），低于它退出码非 0，用于 CI 门禁")
 	file := flag.String("cases", filepath.Join("testdata", "diagnosis_cases.jsonl"), "评测集路径")
 	flag.Parse()
 
@@ -175,7 +176,11 @@ func main() {
 		printRow(len(results), r)
 	}
 
-	report(results, ctxBudget)
+	acc := report(results, ctxBudget)
+	if *minAcc > 0 && acc < *minAcc {
+		fmt.Printf("\n[门禁] 准确率 %.1f%% 低于阈值 %.1f%%\n", acc*100, *minAcc*100)
+		os.Exit(1)
+	}
 }
 
 func loadCases(path string) ([]evalCase, error) {
@@ -213,7 +218,7 @@ func printRow(i int, r result) {
 		r.confidence, r.adherence*100, r.latency.Seconds(), r.usage.Total(), r.skillName)
 }
 
-func report(results []result, ctxBudget int) {
+func report(results []result, ctxBudget int) float64 {
 	var (
 		hit, total, human, degraded int
 		matched, compressed         int
@@ -294,6 +299,7 @@ func report(results []result, ctxBudget int) {
 		v := perClass[c]
 		fmt.Printf("  %-16s %d/%d = %.0f%%\n", c, v[0], v[1], pct(v[0], v[1]))
 	}
+	return pct(hit, total) / 100
 }
 
 func pct(a, b int) float64 {

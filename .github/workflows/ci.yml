@@ -40,6 +40,10 @@ jobs:
       - name: simulate smoke
         run: go run ./cmd/simulate | tail -20
 
+      # 离线评测链路（mock，不调外部模型）：确保评测能跑、指标能出
+      - name: eval pipeline smoke
+        run: go run ./cmd/eval -mock | tail -20
+
   docker:
     runs-on: ubuntu-latest
     needs: test

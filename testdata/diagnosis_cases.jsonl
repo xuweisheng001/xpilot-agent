@@ -14,3 +14,27 @@
 {"sn":"SN-F2-0003","description":"smoke is not exhausting, room fills with fumes","want":"EXHAUST_FAIL"}
 {"sn":"SN-F2-0003","description":"exhaust fan makes noise and airflow is almost zero","want":"EXHAUST_FAIL"}
 {"sn":"SN-F2-0003","description":"no airflow from the duct, filter may be clogged","want":"EXHAUST_FAIL"}
+{"sn":"SN-M1-0001","description":"不出光了，按开始后什么都没发生","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-M1-0001","description":"laser tube not firing, machine runs fine","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-P2-0002","description":"开机自检通过但雕刻没有痕迹","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-P2-0002","description":"激光弱到几乎看不见","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-M1-0001","description":"head moves but beam is completely absent","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-P2-0002","description":"功率显示 100% 但实际几乎没能量","want":"LASER_NO_OUTPUT"}
+{"sn":"SN-M1-0004","description":"雕刻有重影，两边深浅不一样","want":"MIRROR_DIRTY"}
+{"sn":"SN-M1-0004","description":"镜片看起来很脏，擦过也没改善","want":"MIRROR_DIRTY"}
+{"sn":"SN-M1-0004","description":"切割面发黄，像是烧灼过","want":"MIRROR_DIRTY"}
+{"sn":"SN-M1-0004","description":"能量衰减明显，同样的功率设置效果差很多","want":"MIRROR_DIRTY"}
+{"sn":"SN-M1-0004","description":"the lens has a cloudy film on it","want":"MIRROR_DIRTY"}
+{"sn":"SN-M1-0004","description":"uneven engraving across the whole plate","want":"MIRROR_DIRTY"}
+{"sn":"SN-P2-0005","description":"轴卡死报警，机器停住不动","want":"AXIS_STUCK"}
+{"sn":"SN-P2-0005","description":"Y 轴完全不动了","want":"AXIS_STUCK"}
+{"sn":"SN-P2-0005","description":"雕刻偏移严重，图案位置全乱","want":"AXIS_STUCK"}
+{"sn":"SN-P2-0005","description":"皮带松动有异响，走起来一顿一顿","want":"AXIS_STUCK"}
+{"sn":"SN-P2-0005","description":"carriage stops randomly mid-job","want":"AXIS_STUCK"}
+{"sn":"SN-P2-0005","description":"stepper motor makes a grinding noise and stalls","want":"AXIS_STUCK"}
+{"sn":"SN-F2-0003","description":"风扇不转了，排不出烟","want":"EXHAUST_FAIL"}
+{"sn":"SN-F2-0003","description":"排气管堵了，烟出不去","want":"EXHAUST_FAIL"}
+{"sn":"SN-F2-0003","description":"滤芯该换了，排气明显变弱","want":"EXHAUST_FAIL"}
+{"sn":"SN-F2-0003","description":"房间里有一股烧焦的味道排不出去","want":"EXHAUST_FAIL"}
+{"sn":"SN-F2-0003","description":"exhaust fan is dead, no suction at all","want":"EXHAUST_FAIL"}
+{"sn":"SN-F2-0003","description":"filter clogged and air flow dropped","want":"EXHAUST_FAIL"}
