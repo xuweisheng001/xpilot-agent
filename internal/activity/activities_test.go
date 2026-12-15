@@ -451,3 +451,35 @@ func TestTraceIDInLogs(t *testing.T) {
 		t.Fatalf("诊断日志里应带 trace_id:\n%s", buf.String())
 	}
 }
+
+// 模型输出回显过滤：证据 ref 里若回显了 PII，出诊断前必须脱敏。
+func TestDiagnoseRedactsEvidence(t *testing.T) {
+	st := setup(t)
+	withPII := llm.NewMock("device.logs", `{"sn":"SN-M1-0001"}`,
+		`{"fault_code":"LASER_NO_OUTPUT","is_hardware":true,"remote_fixable":false,`+
+			`"checked_nodes":["read_telemetry","power_supply"],`+
+			`"required_bom":[],`+
+			`"evidence":[{"kind":"log","ref":"user email zhangsan@example.com, sn SN-M1-0001"}]}`)
+	eng, _ := rules.New()
+	sk, _ := skill.Load()
+	Init(Deps{Store: st, Rules: eng, Skills: sk, LLM: withPII, MockMode: false,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+
+	diag, err := Diagnose(context.Background(), model.Snapshot{
+		CaseNo: "C-PII", TraceID: "t1", SN: "SN-M1-0001", Model: "M1",
+		Description: "laser no output", FaultCodeCandidates: []string{"LASER_NO_OUTPUT"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(diag.Evidence) != 1 {
+		t.Fatalf("应有 1 条证据，实际 %d", len(diag.Evidence))
+	}
+	ref := diag.Evidence[0].Ref
+	if strings.Contains(ref, "zhangsan@example.com") || strings.Contains(ref, "SN-M1-0001") {
+		t.Fatalf("证据里不应含 PII: %s", ref)
+	}
+	if !strings.Contains(ref, "[EMAIL]") || !strings.Contains(ref, "[SN]") {
+		t.Fatalf("应替换为占位符: %s", ref)
+	}
+}

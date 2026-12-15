@@ -21,6 +21,7 @@ import (
 	"xtool/agent-mvp/internal/memory"
 	"xtool/agent-mvp/internal/metrics"
 	"xtool/agent-mvp/internal/model"
+	"xtool/agent-mvp/internal/redact"
 	"xtool/agent-mvp/internal/rules"
 	"xtool/agent-mvp/internal/skill"
 	"xtool/agent-mvp/internal/store"
@@ -266,6 +267,11 @@ func Diagnose(ctx context.Context, s model.Snapshot) (model.DiagnosisResult, err
 		})
 	}
 	diag.RequiredBOM = kept
+
+	// 模型输出回显过滤：证据 ref 可能把用户描述里的 PII 抄回来
+	for i := range diag.Evidence {
+		diag.Evidence[i].Ref = redact.Redact(diag.Evidence[i].Ref)
+	}
 
 	_, known := model.FaultTree[diag.FaultCode]
 

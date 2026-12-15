@@ -22,7 +22,11 @@ func BuildDiagnosisPrompt(s model.Snapshot, skillBlock, memoryBlock string) stri
 	fmt.Fprintf(&b, "- locale: %s\n", s.Locale)
 	fmt.Fprintf(&b, "- description: %s\n", redact.Redact(s.Description))
 	if len(s.Attachments) > 0 {
-		fmt.Fprintf(&b, "- attachments: %s\n", strings.Join(s.Attachments, ", "))
+		atts := make([]string, 0, len(s.Attachments))
+		for _, a := range s.Attachments {
+			atts = append(atts, redact.Redact(a))
+		}
+		fmt.Fprintf(&b, "- attachments: %s\n", strings.Join(atts, ", "))
 	}
 	if skillBlock != "" {
 		b.WriteString("\n" + skillBlock + "\n")
