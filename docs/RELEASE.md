@@ -55,6 +55,7 @@ API_TOKEN=xxx ./bin/api &
 | `MAX_INFLIGHT` | 0（关闭） | 并发舱壁；实测拐点 50（见 CAPACITY.md §6） |
 | `REQUEST_TIMEOUT_S` | 30 | 请求超时；deadline 会传给下游 |
 | `ACCESS_LOG_SAMPLE_RATE` | 1.0 | 访问日志抽样率（0~1）；指标始终全量 |
+| `DATA_ENCRYPTION_KEY` | 空（明文） | case_memory 字段级加密（hex/base64 32 字节）；未配备打 WARN |
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error`；访问日志按状态码分级（5xx=error, 4xx=warn） |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | 空 | 设置后 OTel span 走 OTLP gRPC 导出（host:port） |
 | `OTEL_TRACE_STDOUT` | 空 | `1` 把 span 打到 stdout（本地调试） |
@@ -74,6 +75,19 @@ API_TOKEN=xxx ./bin/api &
 | `EMBED_BASE_URL` / `EMBED_MODEL` / `EMBED_API_KEY` | 回退到 `LLM_*` | 向量化配置 |
 
 ---
+
+### 2.1 Token 管理（admin）
+
+```bash
+# 签发（明文只返回一次）
+curl -X POST localhost:8080/admin/tokens -H "Authorization: Bearer $ADMIN" \
+  -d '{"role":"operator","subject":"alice","scopes":["SN-M1-0001"],"expires_in_days":30}'
+# 列表 / 吊销（吊销后下次请求立刻 401）
+curl localhost:8080/admin/tokens -H "Authorization: Bearer $ADMIN"
+curl -X POST localhost:8080/admin/tokens/1/revoke -H "Authorization: Bearer $ADMIN"
+```
+
+提交前本地自检：`make check`（gofmt + vet + test + govulncheck，与 CI 一致）。
 
 ## 3. 发布前检查清单
 

@@ -49,6 +49,13 @@ vet:
 vuln:
 	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 
+# make check：提交前本地自检（与 CI 一致：格式 + vet + 测试 + 依赖漏洞扫描）
+check:
+	@test -z "$$(gofmt -l .)" || { echo "gofmt 未通过:"; gofmt -l .; exit 1; }
+	go vet ./...
+	go test ./...
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
 tidy:
 	go mod tidy
 
