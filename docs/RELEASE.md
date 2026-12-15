@@ -18,6 +18,7 @@ curl localhost:8080/healthz
 | api | 8080 | HTTP 接口，`/healthz` 免鉴权 |
 | worker | — | Temporal worker |
 | temporal | 7233 | 可本地直连调试（`TEMPORAL_HOST=127.0.0.1:7233`） |
+| jaeger | 16686（UI）/ 4317（OTLP） | 打开 http://localhost:16686 看 trace：service 选 xtool-api / xtool-worker |
 | postgres | — | 只给 Temporal 用（业务数据仍在 SQLite） |
 
 不配 `LLM_*` 会自动走离线桩，整条链路仍可跑通。

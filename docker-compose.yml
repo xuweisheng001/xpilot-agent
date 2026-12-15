@@ -35,6 +35,15 @@ services:
     ports:
       - "7233:7233" # gRPC，本地调试可直连
 
+  # Jaeger all-in-one：接收 OTLP（4317）、提供 trace UI（16686）
+  jaeger:
+    image: jaegertracing/all-in-one:1.60
+    environment:
+      - COLLECTOR_OTLP_ENABLED=true
+    ports:
+      - "16686:16686" # Jaeger UI
+      - "4317:4317"   # OTLP gRPC
+
   worker:
     build: .
     command: ["/app/worker"]
@@ -47,9 +56,11 @@ services:
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MOCK: ${LLM_MOCK:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4317
     depends_on:
       - temporal
       - postgres
+      - jaeger
 
   api:
     build: .
@@ -63,6 +74,7 @@ services:
       DB_DSN: postgres://temporal:temporal@postgres:5432/xtool?sslmode=disable
       API_TOKEN: ${API_TOKEN:-}
       API_TOKENS: ${API_TOKENS:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: jaeger:4317
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
@@ -70,6 +82,7 @@ services:
     depends_on:
       - temporal
       - postgres
+      - jaeger
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
       interval: 10s
