@@ -24,6 +24,7 @@ var migrations = []migration{
 	{version: 2, sqlite: sqliteV2, pg: pgV2},
 	{version: 3, sqlite: sqliteV3, pg: pgV3},
 	{version: 4, sqlite: sqliteV4, pg: pgV4},
+	{version: 5, sqlite: sqliteV5, pg: pgV5},
 }
 
 const sqliteV1 = `
@@ -225,6 +226,18 @@ CREATE TABLE IF NOT EXISTS api_tokens (
   revoked     INTEGER NOT NULL DEFAULT 0,
   created_ts  BIGINT NOT NULL
 );
+`
+
+// v5：审计补客户端上下文（IP / User-Agent / request_id）。
+const sqliteV5 = `
+ALTER TABLE audit_log ADD COLUMN ip TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_log ADD COLUMN ua TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_log ADD COLUMN request_id TEXT NOT NULL DEFAULT '';
+`
+const pgV5 = `
+ALTER TABLE audit_log ADD COLUMN ip TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_log ADD COLUMN ua TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_log ADD COLUMN request_id TEXT NOT NULL DEFAULT '';
 `
 
 // applyMigrations 按版本号补迁移，幂等。

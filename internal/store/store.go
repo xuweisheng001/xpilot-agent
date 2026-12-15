@@ -285,12 +285,15 @@ func (s *Store) CostEntries(ctx context.Context) ([]cost.Entry, error) {
 
 // AuditEntry 是一条审计记录。
 type AuditEntry struct {
-	Actor    string // 谁（角色 + token 前缀，不存完整 token）
-	Action   string // 做了什么，如 workorder.create
-	Resource string // 对象，如 case_no
-	Result   string // ok / denied / error
-	Meta     string // 附加上下文（JSON 或摘要）
-	AtTS     int64
+	Actor     string // 谁（subject 或 role:token 前缀，不存完整 token）
+	Action    string // 做了什么，如 workorder.create
+	Resource  string // 对象，如 case_no
+	Result    string // ok / denied / error
+	Meta      string // 附加上下文（JSON 或摘要）
+	AtTS      int64
+	IP        string // 客户端 IP（X-Forwarded-For 首段或 RemoteAddr）
+	UA        string // User-Agent
+	RequestID string // 与访问日志/trace 串起来的 request id
 }
 
 // auditMu 串行化审计写入：哈希链要求"读上一条 hash → 算 → 写"是原子的。
@@ -300,7 +303,8 @@ var auditMu sync.Mutex
 func auditHash(prev string, e AuditEntry) string {
 	h := sha256.New()
 	h.Write([]byte(prev))
-	for _, f := range []string{e.Actor, e.Action, e.Resource, e.Result, e.Meta, strconv.FormatInt(e.AtTS, 10)} {
+	for _, f := range []string{e.Actor, e.Action, e.Resource, e.Result, e.Meta,
+		strconv.FormatInt(e.AtTS, 10), e.IP, e.UA, e.RequestID} {
 		h.Write([]byte{0})
 		h.Write([]byte(f))
 	}
@@ -322,8 +326,9 @@ func (s *Store) AddAudit(ctx context.Context, e AuditEntry) error {
 	}
 	sum := auditHash(prev, e)
 	_, err = s.exec(ctx,
-		`INSERT INTO audit_log(actor,action,resource,result,meta,at_ts,prev_hash,hash) VALUES(?,?,?,?,?,?,?,?)`,
-		e.Actor, e.Action, e.Resource, e.Result, e.Meta, e.AtTS, prev, sum)
+		`INSERT INTO audit_log(actor,action,resource,result,meta,at_ts,prev_hash,hash,ip,ua,request_id)
+		 VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
+		e.Actor, e.Action, e.Resource, e.Result, e.Meta, e.AtTS, prev, sum, e.IP, e.UA, e.RequestID)
 	return err
 }
 
@@ -331,7 +336,9 @@ func (s *Store) AddAudit(ctx context.Context, e AuditEntry) error {
 // 返回第一条对不上的记录的行号（从 1 开始）；全部正常返回 0。
 func (s *Store) VerifyAuditChain(ctx context.Context) (int, error) {
 	rows, err := s.query(ctx,
-		`SELECT actor,action,resource,result,COALESCE(meta,''),at_ts,COALESCE(prev_hash,''),COALESCE(hash,'') FROM audit_log ORDER BY id`)
+		`SELECT actor,action,resource,result,COALESCE(meta,''),at_ts,COALESCE(prev_hash,''),COALESCE(hash,''),
+		        COALESCE(ip,''),COALESCE(ua,''),COALESCE(request_id,'')
+		 FROM audit_log ORDER BY id`)
 	if err != nil {
 		return 0, err
 	}
@@ -345,7 +352,8 @@ func (s *Store) VerifyAuditChain(ctx context.Context) (int, error) {
 		n++
 		var e AuditEntry
 		var p, h string
-		if err := rows.Scan(&e.Actor, &e.Action, &e.Resource, &e.Result, &e.Meta, &e.AtTS, &p, &h); err != nil {
+		if err := rows.Scan(&e.Actor, &e.Action, &e.Resource, &e.Result, &e.Meta, &e.AtTS, &p, &h,
+			&e.IP, &e.UA, &e.RequestID); err != nil {
 			return 0, err
 		}
 		if p != prev || h != auditHash(prev, e) {
@@ -362,7 +370,8 @@ func (s *Store) ListAudits(ctx context.Context, limit int) ([]AuditEntry, error)
 		limit = 100
 	}
 	rows, err := s.query(ctx,
-		`SELECT actor,action,resource,result,COALESCE(meta,''),at_ts
+		`SELECT actor,action,resource,result,COALESCE(meta,''),at_ts,
+		        COALESCE(ip,''),COALESCE(ua,''),COALESCE(request_id,'')
 		 FROM audit_log ORDER BY id DESC LIMIT ?`, limit)
 	if err != nil {
 		return nil, err
@@ -372,7 +381,8 @@ func (s *Store) ListAudits(ctx context.Context, limit int) ([]AuditEntry, error)
 	var out []AuditEntry
 	for rows.Next() {
 		var e AuditEntry
-		if err := rows.Scan(&e.Actor, &e.Action, &e.Resource, &e.Result, &e.Meta, &e.AtTS); err != nil {
+		if err := rows.Scan(&e.Actor, &e.Action, &e.Resource, &e.Result, &e.Meta, &e.AtTS,
+			&e.IP, &e.UA, &e.RequestID); err != nil {
 			return nil, err
 		}
 		out = append(out, e)

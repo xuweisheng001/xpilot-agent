@@ -482,6 +482,8 @@ func TestAuditWrittenOnCreate(t *testing.T) {
 	wf := &fakeWF{}
 	req := httptest.NewRequest("POST", "/workorders",
 		strings.NewReader(`{"sn":"SN-M1-0001","description":"laser no output"}`))
+	req.RemoteAddr = "10.0.0.9:5555"
+	req.Header.Set("User-Agent", "curl/8.0")
 	rec := httptest.NewRecorder()
 	startHandler(wf)(rec, req)
 
@@ -494,6 +496,21 @@ func TestAuditWrittenOnCreate(t *testing.T) {
 	e := fa.entries[0]
 	if e.Action != "workorder.create" || e.Result != "ok" || !strings.Contains(e.Meta, "SN-M1-0001") {
 		t.Fatalf("审计内容不对: %+v", e)
+	}
+	if e.IP != "10.0.0.9" || e.UA != "curl/8.0" {
+		t.Fatalf("审计应带 IP 与 UA: %+v", e)
+	}
+}
+
+func TestClientIPFromXFF(t *testing.T) {
+	r := httptest.NewRequest("GET", "/", nil)
+	r.RemoteAddr = "10.0.0.9:5555"
+	if got := clientIP(r); got != "10.0.0.9" {
+		t.Fatalf("无 XFF 时取 RemoteAddr 去端口，实际 %q", got)
+	}
+	r.Header.Set("X-Forwarded-For", "203.0.113.7, 10.0.0.1")
+	if got := clientIP(r); got != "203.0.113.7" {
+		t.Fatalf("有 XFF 时取首段，实际 %q", got)
 	}
 }
 

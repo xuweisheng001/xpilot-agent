@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/pprof"
 	"os"
@@ -298,6 +299,21 @@ func requiredRole(method, path string) auth.Role {
 	}
 }
 
+// clientIP 取 X-Forwarded-For 首段（反代场景），否则 RemoteAddr 去端口。
+func clientIP(r *http.Request) string {
+	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+		if i := strings.IndexByte(xff, ','); i > 0 {
+			return strings.TrimSpace(xff[:i])
+		}
+		return strings.TrimSpace(xff)
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err == nil {
+		return host
+	}
+	return r.RemoteAddr
+}
+
 // auditor 是审计写入的最小接口（*store.Store 实现）。nil 时静默跳过。
 type auditor interface {
 	AddAudit(ctx context.Context, e store.AuditEntry) error
@@ -314,6 +330,7 @@ func audit(r *http.Request, actor, action, resource, result, meta string) {
 	}
 	if err := auditOut.AddAudit(r.Context(), store.AuditEntry{
 		Actor: actor, Action: action, Resource: resource, Result: result, Meta: meta,
+		IP: clientIP(r), UA: r.UserAgent(), RequestID: httpmw.RequestID(r),
 	}); err != nil {
 		slog.Error("audit_write_failed", "action", action, "err", err)
 	}
