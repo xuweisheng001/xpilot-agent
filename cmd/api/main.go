@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
 
 	"xtool/agent-mvp/internal/app"
 	"xtool/agent-mvp/internal/model"
@@ -158,7 +159,16 @@ type startRequest struct {
 	Channel     string `json:"channel"`
 }
 
-func startHandler(c client.Client) http.HandlerFunc {
+// workflowAPI 是三个 handler 真正用到的 Temporal 能力。
+// 收窄成接口是为了能注入测试替身——直接依赖 client.Client 的话，
+// 这个接口有几十个方法，根本 fake 不了。
+type workflowAPI interface {
+	ExecuteWorkflow(ctx context.Context, options client.StartWorkflowOptions, workflow interface{}, args ...interface{}) (client.WorkflowRun, error)
+	QueryWorkflow(ctx context.Context, workflowID string, runID string, queryType string, args ...interface{}) (converter.EncodedValue, error)
+	SignalWorkflow(ctx context.Context, workflowID string, runID string, signalName string, arg interface{}) error
+}
+
+func startHandler(c workflowAPI) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var req startRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -185,7 +195,7 @@ func startHandler(c client.Client) http.HandlerFunc {
 	}
 }
 
-func queryHandler(c client.Client) http.HandlerFunc {
+func queryHandler(c workflowAPI) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		no := r.PathValue("no")
 		resp, err := c.QueryWorkflow(r.Context(), "wo:"+no, "", workflow.QueryState)
@@ -202,7 +212,7 @@ func queryHandler(c client.Client) http.HandlerFunc {
 	}
 }
 
-func signalHandler(c client.Client) http.HandlerFunc {
+func signalHandler(c workflowAPI) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		no := r.PathValue("no")
 		name := r.PathValue("name")

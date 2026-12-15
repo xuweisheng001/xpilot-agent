@@ -1,0 +1,410 @@
+package main
+
+// cmd/api 的测试。
+//
+// 这里之前是零测试——是覆盖率表里最大的洞。http handler 看起来"就是转发"，
+// 但鉴权、路径参数、错误码、信号载荷类型这些恰好是最容易写错又最容易被忽略的地方。
+//
+// 三个 workflow handler 依赖 client.Client（几十个方法，无法 fake），
+// 所以先把依赖收窄成 3 个方法的 workflowAPI 接口，再注测试替身。
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"go.temporal.io/sdk/client"
+	"go.temporal.io/sdk/converter"
+
+	"xtool/agent-mvp/internal/app"
+	"xtool/agent-mvp/internal/model"
+	"xtool/agent-mvp/internal/rules"
+	"xtool/agent-mvp/internal/store"
+	"xtool/agent-mvp/internal/workflow"
+)
+
+// ---- 测试替身 ----
+
+type fakeWF struct {
+	startOpts client.StartWorkflowOptions
+	startArgs []interface{}
+	startErr  error
+
+	queryID     string
+	queryResult model.Result
+	queryErr    error
+
+	signalID   string
+	signalName string
+	signalArg  interface{}
+	signalErr  error
+}
+
+func (f *fakeWF) ExecuteWorkflow(_ context.Context, opts client.StartWorkflowOptions, _ interface{}, args ...interface{}) (client.WorkflowRun, error) {
+	f.startOpts = opts
+	f.startArgs = args
+	if f.startErr != nil {
+		return nil, f.startErr
+	}
+	return fakeRun{id: opts.ID}, nil
+}
+
+func (f *fakeWF) QueryWorkflow(_ context.Context, workflowID, _ string, _ string, _ ...interface{}) (converter.EncodedValue, error) {
+	f.queryID = workflowID
+	if f.queryErr != nil {
+		return nil, f.queryErr
+	}
+	return fakeEncoded{v: f.queryResult}, nil
+}
+
+func (f *fakeWF) SignalWorkflow(_ context.Context, workflowID, _ string, name string, arg interface{}) error {
+	f.signalID, f.signalName, f.signalArg = workflowID, name, arg
+	return f.signalErr
+}
+
+// fakeRun 嵌了 nil 接口：只覆写 GetID，其余方法用不到。
+type fakeRun struct {
+	client.WorkflowRun
+	id string
+}
+
+func (f fakeRun) GetID() string { return f.id }
+
+type fakeEncoded struct{ v model.Result }
+
+func (fakeEncoded) HasValue() bool { return true }
+func (f fakeEncoded) Get(p interface{}) error {
+	if dst, ok := p.(*model.Result); ok {
+		*dst = f.v
+	}
+	return nil
+}
+
+func newStore(t *testing.T) *store.Store {
+	t.Helper()
+	st, err := store.Open(filepath.Join(t.TempDir(), "api.db"))
+	if err != nil {
+		t.Fatalf("打开测试库: %v", err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	return st
+}
+
+func discardLog() *slog.Logger { return slog.New(slog.NewTextHandler(io.Discard, nil)) }
+
+// ---- /healthz ----
+
+func TestHealthzOK(t *testing.T) {
+	st := newStore(t)
+	h := healthzHandler(st)
+
+	rec := httptest.NewRecorder()
+	h(rec, httptest.NewRequest("GET", "/healthz", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("期望 200，实际 %d", rec.Code)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatalf("响应不是 JSON: %v", err)
+	}
+	if body["status"] != "ok" || body["db"] != "ok" {
+		t.Fatalf("响应体不对: %v", body)
+	}
+}
+
+func TestHealthzDegradedWhenDBClosed(t *testing.T) {
+	st := newStore(t)
+	_ = st.Close()
+
+	rec := httptest.NewRecorder()
+	healthzHandler(st)(rec, httptest.NewRequest("GET", "/healthz", nil))
+
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("库不可用时应为 503，实际 %d", rec.Code)
+	}
+}
+
+// ---- 鉴权 ----
+
+func TestAuthNoTokenConfiguredPassesThrough(t *testing.T) {
+	t.Setenv("API_TOKEN", "")
+	h := withAuth(discardLog(), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("POST", "/workorders", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("未配置 token 时应放行，实际 %d", rec.Code)
+	}
+}
+
+func TestAuthBearer(t *testing.T) {
+	t.Setenv("API_TOKEN", "secret12")
+	h := withAuth(discardLog(), http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+
+	tests := []struct {
+		name string
+		path string
+		auth string
+		want int
+	}{
+		{"无头", "/workorders", "", 401},
+		{"错 token", "/workorders", "Bearer nope", 401},
+		{"对 token", "/workorders", "Bearer secret12", 200},
+		{"healthz 免鉴权", "/healthz", "", 200},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest("POST", tc.path, nil)
+			if tc.auth != "" {
+				req.Header.Set("Authorization", tc.auth)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if rec.Code != tc.want {
+				t.Fatalf("期望 %d，实际 %d", tc.want, rec.Code)
+			}
+		})
+	}
+}
+
+// ---- /ask（意图分流）----
+
+func TestAskRouted(t *testing.T) {
+	st := newStore(t)
+	eng, err := rules.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := askHandler(st, eng)
+
+	req := httptest.NewRequest("POST", "/ask", strings.NewReader(`{"q":"SN-M1-0001 的保修期到什么时候？"}`))
+	rec := httptest.NewRecorder()
+	h(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("期望 200，实际 %d", rec.Code)
+	}
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body["routed"] != true {
+		t.Fatalf("应走直达路径: %v", body)
+	}
+	if body["tokens"].(float64) != 0 {
+		t.Fatalf("直达路径不应消耗 token: %v", body)
+	}
+	if !strings.Contains(body["answer"].(string), "SN-M1-0001") {
+		t.Fatalf("回答里应带设备号: %v", body["answer"])
+	}
+}
+
+func TestAskNotRouted(t *testing.T) {
+	st := newStore(t)
+	eng, _ := rules.New()
+
+	req := httptest.NewRequest("POST", "/ask", strings.NewReader(`{"q":"雕刻边缘模糊是什么原因"}`))
+	rec := httptest.NewRecorder()
+	askHandler(st, eng)(rec, req)
+
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	if body["routed"] != false {
+		t.Fatalf("诊断类问题不应被规则截走: %v", body)
+	}
+}
+
+func TestAskBadJSON(t *testing.T) {
+	st := newStore(t)
+	eng, _ := rules.New()
+
+	req := httptest.NewRequest("POST", "/ask", strings.NewReader(`{`))
+	rec := httptest.NewRecorder()
+	askHandler(st, eng)(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("坏 JSON 应 400，实际 %d", rec.Code)
+	}
+}
+
+// ---- /workorders ----
+
+func TestStartWorkorder(t *testing.T) {
+	wf := &fakeWF{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /workorders", startHandler(wf))
+
+	req := httptest.NewRequest("POST", "/workorders",
+		strings.NewReader(`{"sn":"SN-M1-0001","description":"laser no output","locale":"en-US"}`))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("期望 200，实际 %d", rec.Code)
+	}
+
+	var body map[string]string
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	caseNo := body["case_no"]
+	if caseNo == "" {
+		t.Fatal("响应里缺少 case_no")
+	}
+	if body["workflow_id"] != "wo:"+caseNo {
+		t.Fatalf("workflow_id 应为 wo:<case_no>，实际 %s", body["workflow_id"])
+	}
+
+	// 关键约束：workflow ID 必须用 wo: 前缀（查询与发信号都依赖它）
+	if wf.startOpts.ID != "wo:"+caseNo {
+		t.Fatalf("StartWorkflowOptions.ID 不对: %s", wf.startOpts.ID)
+	}
+	if wf.startOpts.TaskQueue != app.TaskQueue {
+		t.Fatalf("TaskQueue 应为 %s，实际 %s", app.TaskQueue, wf.startOpts.TaskQueue)
+	}
+
+	in, ok := wf.startArgs[0].(model.Input)
+	if !ok {
+		t.Fatalf("第一个参数应是 model.Input，实际 %T", wf.startArgs[0])
+	}
+	if in.SN != "SN-M1-0001" || in.Description != "laser no output" {
+		t.Fatalf("入参没透传: %+v", in)
+	}
+}
+
+func TestStartWorkorderBadJSON(t *testing.T) {
+	wf := &fakeWF{}
+	req := httptest.NewRequest("POST", "/workorders", strings.NewReader(`{"sn":`))
+	rec := httptest.NewRecorder()
+	startHandler(wf)(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("坏 JSON 应 400，实际 %d", rec.Code)
+	}
+}
+
+func TestStartWorkorderTemporalError(t *testing.T) {
+	wf := &fakeWF{startErr: errors.New("temporal down")}
+	req := httptest.NewRequest("POST", "/workorders", strings.NewReader(`{"sn":"SN-M1-0001"}`))
+	rec := httptest.NewRecorder()
+	startHandler(wf)(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("Temporal 失败应 500，实际 %d", rec.Code)
+	}
+}
+
+// ---- GET /workorders/{no} ----
+
+func TestQueryWorkorder(t *testing.T) {
+	wf := &fakeWF{queryResult: model.Result{CaseNo: "CASE-1", Node: model.NodePathDecide}}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /workorders/{no}", queryHandler(wf))
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/workorders/CASE-1", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("期望 200，实际 %d", rec.Code)
+	}
+	if wf.queryID != "wo:CASE-1" {
+		t.Fatalf("查询的 workflow ID 应为 wo:CASE-1，实际 %s", wf.queryID)
+	}
+	var res model.Result
+	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
+		t.Fatalf("响应不是合法 Result: %v", err)
+	}
+	if res.Node != model.NodePathDecide {
+		t.Fatalf("节点不对: %s", res.Node)
+	}
+}
+
+func TestQueryWorkorderNotFound(t *testing.T) {
+	wf := &fakeWF{queryErr: errors.New("workflow not found")}
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /workorders/{no}", queryHandler(wf))
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("GET", "/workorders/NOPE", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("查不到应 404，实际 %d", rec.Code)
+	}
+}
+
+// ---- POST /workorders/{no}/signals/{name} ----
+
+func TestSignalPayloadTypes(t *testing.T) {
+	tests := []struct {
+		name string
+		body string
+		want interface{}
+	}{
+		{workflow.SignalHumanReview, `{"approved":true,"reviewer":"sup"}`, model.ReviewDecision{Approved: true, Reviewer: "sup"}},
+		{workflow.SignalPathDecision, `{"path":"repair","reviewer":"sup"}`, model.PathDecision{Path: model.PathRepair, Reviewer: "sup"}},
+		{workflow.SignalStepAdvance, `{"step":"precheck"}`, model.StepAdvance{Step: "precheck"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			wf := &fakeWF{}
+			mux := http.NewServeMux()
+			mux.HandleFunc("POST /workorders/{no}/signals/{name}", signalHandler(wf))
+
+			rec := httptest.NewRecorder()
+			req := httptest.NewRequest("POST", "/workorders/CASE-1/signals/"+tc.name, strings.NewReader(tc.body))
+			mux.ServeHTTP(rec, req)
+
+			if rec.Code != http.StatusOK {
+				t.Fatalf("期望 200，实际 %d: %s", rec.Code, rec.Body.String())
+			}
+			if wf.signalID != "wo:CASE-1" || wf.signalName != tc.name {
+				t.Fatalf("信号目标不对: id=%s name=%s", wf.signalID, wf.signalName)
+			}
+			// 信号载荷必须是具体类型：workflow 侧按类型反序列化，传 any 会出错
+			if got, ok := wf.signalArg.(model.ReviewDecision); tc.name == workflow.SignalHumanReview {
+				if !ok || got != tc.want {
+					t.Fatalf("载荷不对: %#v", wf.signalArg)
+				}
+			} else if got, ok := wf.signalArg.(model.PathDecision); tc.name == workflow.SignalPathDecision {
+				if !ok || got != tc.want {
+					t.Fatalf("载荷不对: %#v", wf.signalArg)
+				}
+			} else if got, ok := wf.signalArg.(model.StepAdvance); tc.name == workflow.SignalStepAdvance {
+				if !ok || got != tc.want {
+					t.Fatalf("载荷不对: %#v", wf.signalArg)
+				}
+			}
+		})
+	}
+}
+
+func TestSignalUnknownName(t *testing.T) {
+	wf := &fakeWF{}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /workorders/{no}/signals/{name}", signalHandler(wf))
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/workorders/CASE-1/signals/whatever", strings.NewReader(`{}`)))
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("未知信号应 400，实际 %d", rec.Code)
+	}
+}
+
+func TestSignalTemporalError(t *testing.T) {
+	wf := &fakeWF{signalErr: errors.New("boom")}
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /workorders/{no}/signals/{name}", signalHandler(wf))
+
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/workorders/CASE-1/signals/human_review", strings.NewReader(`{"approved":true}`)))
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("Temporal 失败应 500，实际 %d", rec.Code)
+	}
+}
