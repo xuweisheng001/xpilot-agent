@@ -6,8 +6,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
+	_ "github.com/jackc/pgx/v5/stdlib"
 	_ "modernc.org/sqlite"
 
 	"xtool/agent-mvp/internal/cost"
@@ -39,92 +41,89 @@ type Part struct {
 	Accessory  bool    `json:"accessory"`
 }
 
-// Store 封装 SQLite。
+// Store 封装数据库连接。支持 SQLite（测试/本地）与 PostgreSQL（生产）。
 type Store struct {
-	db *sql.DB
+	db     *sql.DB
+	driver string // "sqlite" | "postgres"
 }
 
-const schema = `
-CREATE TABLE IF NOT EXISTS devices (
-  sn               TEXT PRIMARY KEY,
-  model            TEXT NOT NULL,
-  purchase_channel TEXT NOT NULL,
-  receive_ts       INTEGER NOT NULL,
-  care_bound       INTEGER NOT NULL DEFAULT 0,
-  firmware         TEXT,
-  power_curve      TEXT,
-  error_codes      TEXT,
-  exhaust_ok       INTEGER,
-  water_temp_c     REAL
-);
-CREATE TABLE IF NOT EXISTS warranty_days (
-  model    TEXT NOT NULL,
-  category TEXT NOT NULL,
-  days     INTEGER NOT NULL,
-  PRIMARY KEY (model, category)
-);
-CREATE TABLE IF NOT EXISTS parts (
-  sku        TEXT PRIMARY KEY,
-  name       TEXT,
-  category   TEXT NOT NULL,
-  unit_price REAL NOT NULL,
-  consumable INTEGER NOT NULL DEFAULT 0,
-  accessory  INTEGER NOT NULL DEFAULT 0
-);
-CREATE TABLE IF NOT EXISTS token_ledger (
-  id          INTEGER PRIMARY KEY AUTOINCREMENT,
-  case_no     TEXT NOT NULL,
-  agent       TEXT NOT NULL,
-  purpose     TEXT NOT NULL,
-  sample      INTEGER NOT NULL DEFAULT 0,
-  iteration   INTEGER NOT NULL DEFAULT 0,
-  model       TEXT NOT NULL,
-  prompt_tok  INTEGER NOT NULL,
-  complete_tok INTEGER NOT NULL,
-  cached_tok  INTEGER NOT NULL,
-  latency_ms  INTEGER NOT NULL,
-  at_ts       INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_ledger_case ON token_ledger(case_no);
-CREATE TABLE IF NOT EXISTS case_memory (
-  case_no     TEXT PRIMARY KEY,
-  sn          TEXT NOT NULL,
-  model       TEXT NOT NULL,
-  fault_code  TEXT NOT NULL,
-  description TEXT NOT NULL,
-  resolution  TEXT,
-  created_ts  INTEGER NOT NULL
-);
-CREATE TABLE IF NOT EXISTS stock (
-  sku        TEXT NOT NULL,
-  store_id   TEXT NOT NULL,
-  qty        INTEGER NOT NULL,
-  in_transit INTEGER NOT NULL DEFAULT 0,
-  eta        TEXT,
-  PRIMARY KEY (sku, store_id)
-);
-`
+// exec/query/queryRow 统一在出口处把占位符改写（PG 用 $N，SQLite 用 ?）。
+func (s *Store) exec(q string, args ...any) (sql.Result, error) {
+	if s.driver == "postgres" {
+		q = rebind(q)
+	}
+	return s.db.Exec(q, args...)
+}
 
-// Open 打开数据库并建表、灌种子数据。
-func Open(path string) (*Store, error) {
-	db, err := sql.Open("sqlite", path)
+func (s *Store) query(q string, args ...any) (*sql.Rows, error) {
+	if s.driver == "postgres" {
+		q = rebind(q)
+	}
+	return s.db.Query(q, args...)
+}
+
+func (s *Store) queryRow(q string, args ...any) *sql.Row {
+	if s.driver == "postgres" {
+		q = rebind(q)
+	}
+	return s.db.QueryRow(q, args...)
+}
+
+func nowUnix() int64 { return time.Now().Unix() }
+
+// Open 打开 SQLite 数据库并建表、灌种子数据（本地与测试用）。
+func Open(path string) (*Store, error) { return OpenWith("sqlite", path) }
+
+// OpenWith 按驱动打开数据库。driver: sqlite | postgres。
+func OpenWith(driver, dsn string) (*Store, error) {
+	var db *sql.DB
+	var err error
+
+	switch driver {
+	case "", "sqlite":
+		driver = "sqlite"
+		db, err = sql.Open("sqlite", dsn)
+	case "postgres":
+		db, err = sql.Open("pgx", dsn)
+	default:
+		return nil, fmt.Errorf("不支持的驱动 %q（支持 sqlite / postgres）", driver)
+	}
 	if err != nil {
 		return nil, err
 	}
-	// SQLite 单文件写入会互相阻塞。诊断里 3 个采样是并发跑并同时记账，
-	// 默认连接池会触发 "database is locked"——而错误一旦被忽略，台账就静默少记。
-	// MVP 阶段直接串行化写入，简单且不会错。
-	db.SetMaxOpenConns(1)
-	if _, err := db.Exec(schema); err != nil {
-		db.Close()
-		return nil, fmt.Errorf("建表: %w", err)
+
+	if driver == "sqlite" {
+		// SQLite 单文件写入会互相阻塞；并发采样同时记账会触发 database is locked
+		// （见 TD-010）。串行化写入，简单且不会错。
+		db.SetMaxOpenConns(1)
+	} else {
+		db.SetMaxOpenConns(25)
+		db.SetMaxIdleConns(5)
+		db.SetConnMaxLifetime(30 * time.Minute)
 	}
-	s := &Store{db: db}
+
+	if err := applyMigrations(db, driver); err != nil {
+		db.Close()
+		return nil, err
+	}
+	s := &Store{db: db, driver: driver}
 	if err := s.seed(); err != nil {
 		db.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// Backup 备份数据库到文件。
+//
+// SQLite：VACUUM INTO（一致性快照，运行中可用，不阻塞读）。
+// PostgreSQL：请用 pg_dump——连接池里做不了这件事，这里只返回提示。
+func (s *Store) Backup(dest string) error {
+	if s.driver != "sqlite" {
+		return fmt.Errorf("postgres 请使用 pg_dump；此方法仅支持 sqlite")
+	}
+	_, err := s.exec(fmt.Sprintf("VACUUM INTO '%s'", strings.ReplaceAll(dest, "'", "''")))
+	return err
 }
 
 // Close 关闭连接。
@@ -135,7 +134,7 @@ func (s *Store) Ping() error { return s.db.Ping() }
 
 func (s *Store) seed() error {
 	var n int
-	if err := s.db.QueryRow(`SELECT COUNT(*) FROM devices`).Scan(&n); err != nil {
+	if err := s.queryRow(`SELECT COUNT(*) FROM devices`).Scan(&n); err != nil {
 		return err
 	}
 	if n > 0 {
@@ -182,7 +181,7 @@ func (s *Store) seed() error {
 	for _, d := range devices {
 		pc, _ := json.Marshal(d.PowerCurve)
 		ec, _ := json.Marshal(d.ErrorCodes)
-		if _, err := s.db.Exec(
+		if _, err := s.exec(
 			`INSERT INTO devices(sn,model,purchase_channel,receive_ts,care_bound,firmware,power_curve,error_codes,exhaust_ok,water_temp_c)
 			 VALUES(?,?,?,?,?,?,?,?,?,?)`,
 			d.SN, d.Model, d.PurchaseChannel, d.ReceiveTS, boolInt(d.CareBound), d.Firmware,
@@ -202,7 +201,7 @@ func (s *Store) seed() error {
 		{"F2", "main", 365}, {"F2", "laser_tube", 180}, {"F2", "mirror", 90},
 	}
 	for _, m := range matrix {
-		if _, err := s.db.Exec(`INSERT INTO warranty_days(model,category,days) VALUES(?,?,?)`,
+		if _, err := s.exec(`INSERT INTO warranty_days(model,category,days) VALUES(?,?,?)`,
 			m.model, m.category, m.days); err != nil {
 			return err
 		}
@@ -210,7 +209,7 @@ func (s *Store) seed() error {
 
 	// 备件主数据来自 model.KnownParts，与诊断 prompt 的"已知备件"清单同源
 	for _, p := range model.KnownParts {
-		if _, err := s.db.Exec(
+		if _, err := s.exec(
 			`INSERT INTO parts(sku,name,category,unit_price,consumable,accessory) VALUES(?,?,?,?,?,?)`,
 			p.SKU, p.Name, p.Category, p.UnitPrice, boolInt(p.Consumable), boolInt(p.Accessory),
 		); err != nil {
@@ -229,7 +228,7 @@ func (s *Store) seed() error {
 		{"EXHAUST_FAN", "DE-FRA", "", 3, 0},
 	}
 	for _, st := range stockRows {
-		if _, err := s.db.Exec(
+		if _, err := s.exec(
 			`INSERT INTO stock(sku,store_id,qty,in_transit,eta) VALUES(?,?,?,?,?)`,
 			st.sku, st.storeID, st.qty, st.inTransit, st.eta,
 		); err != nil {
@@ -244,7 +243,7 @@ func (s *Store) AddCost(e cost.Entry) error {
 	if e.At.IsZero() {
 		e.At = time.Now()
 	}
-	_, err := s.db.Exec(
+	_, err := s.exec(
 		`INSERT INTO token_ledger(case_no,agent,purpose,sample,iteration,model,
 		  prompt_tok,complete_tok,cached_tok,latency_ms,at_ts) VALUES(?,?,?,?,?,?,?,?,?,?,?)`,
 		e.CaseNo, e.Agent, e.Purpose, e.Sample, e.Iteration, e.Model,
@@ -255,7 +254,7 @@ func (s *Store) AddCost(e cost.Entry) error {
 
 // CostEntries 读出全部账目（按时间正序）。
 func (s *Store) CostEntries() ([]cost.Entry, error) {
-	rows, err := s.db.Query(
+	rows, err := s.query(
 		`SELECT case_no,agent,purpose,sample,iteration,model,
 		        prompt_tok,complete_tok,cached_tok,latency_ms,at_ts
 		 FROM token_ledger ORDER BY id`)
@@ -294,7 +293,7 @@ func (s *Store) SaveCaseMemory(c CaseMemory) error {
 	if c.CreatedTS == 0 {
 		c.CreatedTS = time.Now().Unix()
 	}
-	_, err := s.db.Exec(
+	_, err := s.exec(
 		`INSERT INTO case_memory(case_no,sn,model,fault_code,description,resolution,created_ts)
 		 VALUES(?,?,?,?,?,?,?)
 		 ON CONFLICT(case_no) DO UPDATE SET
@@ -310,7 +309,7 @@ func (s *Store) ListCaseMemory(limit int) ([]CaseMemory, error) {
 	if limit <= 0 {
 		limit = 500
 	}
-	rows, err := s.db.Query(
+	rows, err := s.query(
 		`SELECT case_no,sn,model,fault_code,description,COALESCE(resolution,''),created_ts
 		 FROM case_memory ORDER BY created_ts DESC LIMIT ?`, limit)
 	if err != nil {
@@ -335,7 +334,7 @@ func (s *Store) Device(sn string) (Device, error) {
 	var d Device
 	var care, exhaust int
 	var pc, ec string
-	err := s.db.QueryRow(
+	err := s.queryRow(
 		`SELECT sn,model,purchase_channel,receive_ts,care_bound,firmware,power_curve,error_codes,exhaust_ok,water_temp_c
 		 FROM devices WHERE sn=?`, sn,
 	).Scan(&d.SN, &d.Model, &d.PurchaseChannel, &d.ReceiveTS, &care, &d.Firmware, &pc, &ec, &exhaust, &d.WaterTempC)
@@ -367,7 +366,7 @@ func (s *Store) DeviceLogs(sn string) (tools.DeviceLog, error) {
 
 // Stock 实现 tools.Backend。
 func (s *Store) Stock(sku string) ([]tools.StockInfo, error) {
-	rows, err := s.db.Query(`SELECT sku,store_id,qty,in_transit,COALESCE(eta,'') FROM stock WHERE sku=?`, sku)
+	rows, err := s.query(`SELECT sku,store_id,qty,in_transit,COALESCE(eta,'') FROM stock WHERE sku=?`, sku)
 	if err != nil {
 		return nil, err
 	}
@@ -390,7 +389,7 @@ func (s *Store) Stock(sku string) ([]tools.StockInfo, error) {
 // WarrantyDays 查询某机型某部件类别的保修天数。
 func (s *Store) WarrantyDays(model, category string) (int, bool, error) {
 	var days int
-	err := s.db.QueryRow(`SELECT days FROM warranty_days WHERE model=? AND category=?`, model, category).Scan(&days)
+	err := s.queryRow(`SELECT days FROM warranty_days WHERE model=? AND category=?`, model, category).Scan(&days)
 	if err == sql.ErrNoRows {
 		return 0, false, nil
 	}
@@ -405,7 +404,7 @@ func (s *Store) WarrantyDays(model, category string) (int, bool, error) {
 func (s *Store) Part(sku string) (Part, bool, error) {
 	var p Part
 	var cons, acc int
-	err := s.db.QueryRow(`SELECT sku,name,category,unit_price,consumable,accessory FROM parts WHERE sku=?`, sku).
+	err := s.queryRow(`SELECT sku,name,category,unit_price,consumable,accessory FROM parts WHERE sku=?`, sku).
 		Scan(&p.SKU, &p.Name, &p.Category, &p.UnitPrice, &cons, &acc)
 	if err == sql.ErrNoRows {
 		return Part{}, false, nil

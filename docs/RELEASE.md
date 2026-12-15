@@ -41,7 +41,9 @@ API_TOKEN=xxx ./bin/api &
 
 | 变量 | 默认 | 说明 |
 |---|---|---|
-| `DB_PATH` | `xtool.db` | SQLite 文件路径；容器里是 `/data/xtool.db` |
+| `DB_DRIVER` | `sqlite` | `sqlite` 或 `postgres` |
+| `DB_PATH` | `xtool.db` | SQLite 文件路径（`DB_DRIVER=sqlite` 时） |
+| `DB_DSN` | 空 | PostgreSQL 连接串，如 `postgres://u:p@host:5432/xtool?sslmode=disable`（`DB_DRIVER=postgres` 时） |
 | `TEMPORAL_HOST` | `127.0.0.1:7233` | Temporal 地址 |
 | `API_ADDR` | `:8080` | API 监听地址 |
 | `API_TOKEN` | 空（**不鉴权**） | 设置后所有业务端点要求 `Authorization: Bearer <token>` |
@@ -97,7 +99,7 @@ API_TOKEN=xxx ./bin/api &
 
 | 限制 | 影响 | 缓解 |
 |---|---|---|
-| **SQLite 单文件** | 只能单副本；多写会锁（TD-010 修过） | 单副本部署；要扩副本得换 PostgreSQL（`store` 用的是 `database/sql`，换驱动主要改 DSN） |
+| **SQLite 单文件** | 只能单副本；多写会锁（TD-010 修过） | 已支持 PostgreSQL：`DB_DRIVER=postgres DB_DSN=...`，可多副本。SQLite 仅用于本地/测试 |
 | **无请求限流** | 单点可被打满 | 只在可信网络暴露，或前置网关限流 |
 | **`temporal server start-dev` 是开发模式** | 内存持久化，重启丢数据 | 生产用 Temporal Cloud 或自建集群（compose 里用的是 auto-setup + Postgres） |
 | **无 schema 版本管理** | 建表是 `CREATE TABLE IF NOT EXISTS`，加列需手工 | 小版本够用；要演进就引入迁移工具 |

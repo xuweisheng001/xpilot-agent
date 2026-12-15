@@ -14,6 +14,7 @@ services:
       POSTGRES_DB: temporal
     volumes:
       - pgdata:/var/lib/postgresql/data
+      - ./deploy/pg-init.sql:/docker-entrypoint-initdb.d/01-init.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U temporal"]
       interval: 5s
@@ -40,15 +41,15 @@ services:
     restart: unless-stopped
     environment:
       TEMPORAL_HOST: temporal:7233
-      DB_PATH: /data/xtool.db
+      DB_DRIVER: postgres
+      DB_DSN: postgres://temporal:temporal@postgres:5432/xtool?sslmode=disable
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MOCK: ${LLM_MOCK:-}
-    volumes:
-      - data:/data
     depends_on:
       - temporal
+      - postgres
 
   api:
     build: .
@@ -58,16 +59,16 @@ services:
       - "8080:8080"
     environment:
       TEMPORAL_HOST: temporal:7233
-      DB_PATH: /data/xtool.db
+      DB_DRIVER: postgres
+      DB_DSN: postgres://temporal:temporal@postgres:5432/xtool?sslmode=disable
       API_TOKEN: ${API_TOKEN:-}
       LLM_BASE_URL: ${LLM_BASE_URL:-}
       LLM_MODEL: ${LLM_MODEL:-}
       LLM_API_KEY: ${LLM_API_KEY:-}
       LLM_MOCK: ${LLM_MOCK:-}
-    volumes:
-      - data:/data
     depends_on:
       - temporal
+      - postgres
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
       interval: 10s
@@ -76,4 +77,3 @@ services:
 
 volumes:
   pgdata:
-  data:

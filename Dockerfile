@@ -1,8 +1,10 @@
-# syntax=docker/dockerfile:1
-
 # ---- build ----
 FROM golang:1.26-alpine AS build
 WORKDIR /src
+
+# 构建期依赖代理。默认官方代理；网络受限环境用 --build-arg GOPROXY=https://goproxy.cn,direct 覆盖
+ARG GOPROXY=https://proxy.golang.org,direct
+ENV GOPROXY=${GOPROXY}
 
 # 先拷依赖清单，利用层缓存：只改代码时不用重新下载依赖
 COPY go.mod go.sum ./

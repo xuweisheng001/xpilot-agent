@@ -2,6 +2,7 @@
 package app
 
 import (
+	"fmt"
 	"log/slog"
 	"os"
 	"strconv"
@@ -33,6 +34,24 @@ func DBPath() string {
 	return "file:" + p + "?_pragma=busy_timeout(5000)"
 }
 
+// OpenStore 按环境变量打开数据库：
+//
+//	DB_DRIVER=postgres → 用 DB_DSN（或 DATABASE_URL）
+//	否则               → SQLite，路径取 DB_PATH
+func OpenStore() (*store.Store, error) {
+	if os.Getenv("DB_DRIVER") == "postgres" {
+		dsn := os.Getenv("DB_DSN")
+		if dsn == "" {
+			dsn = os.Getenv("DATABASE_URL")
+		}
+		if dsn == "" {
+			return nil, fmt.Errorf("DB_DRIVER=postgres 需要设置 DB_DSN 或 DATABASE_URL")
+		}
+		return store.OpenWith("postgres", dsn)
+	}
+	return store.Open(DBPath())
+}
+
 // Env 是装配好的运行环境。
 type Env struct {
 	Store *store.Store
@@ -43,8 +62,8 @@ type Env struct {
 }
 
 // Setup 打开数据库、编译规则、配置模型网关。
-func Setup(log *slog.Logger, dbPath string) (*Env, error) {
-	st, err := store.Open(dbPath)
+func Setup(log *slog.Logger) (*Env, error) {
+	st, err := OpenStore()
 	if err != nil {
 		return nil, err
 	}

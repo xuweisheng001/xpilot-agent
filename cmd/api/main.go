@@ -25,7 +25,7 @@ import (
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	env, err := app.Setup(log, app.DBPath())
+	env, err := app.Setup(log)
 	if err != nil {
 		log.Error("setup failed", "err", err)
 		os.Exit(1)
