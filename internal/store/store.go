@@ -18,6 +18,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"xtool/agent-mvp/internal/cost"
+	"xtool/agent-mvp/internal/encrypt"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/tools"
 )
@@ -391,10 +392,13 @@ type CaseMemory struct {
 }
 
 // SaveCaseMemory 把结案的工单写入情景记忆。重复 case_no 会覆盖。
+// 描述与结案摘要可能含 PII，落库前过一层列级加密（encrypt.Default）。
 func (s *Store) SaveCaseMemory(ctx context.Context, c CaseMemory) error {
 	if c.CreatedTS == 0 {
 		c.CreatedTS = time.Now().Unix()
 	}
+	c.Description = encrypt.Encrypt(c.Description)
+	c.Resolution = encrypt.Encrypt(c.Resolution)
 	_, err := s.exec(ctx,
 		`INSERT INTO case_memory(case_no,sn,model,fault_code,description,resolution,created_ts)
 		 VALUES(?,?,?,?,?,?,?)
@@ -424,6 +428,12 @@ func (s *Store) ListCaseMemory(ctx context.Context, limit int) ([]CaseMemory, er
 		var c CaseMemory
 		if err := rows.Scan(&c.CaseNo, &c.SN, &c.Model, &c.FaultCode,
 			&c.Description, &c.Resolution, &c.CreatedTS); err != nil {
+			return nil, err
+		}
+		if c.Description, err = encrypt.Decrypt(c.Description); err != nil {
+			return nil, err
+		}
+		if c.Resolution, err = encrypt.Decrypt(c.Resolution); err != nil {
 			return nil, err
 		}
 		out = append(out, c)

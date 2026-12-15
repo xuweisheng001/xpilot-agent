@@ -4,8 +4,10 @@ import (
 	"context"
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 
+	"xtool/agent-mvp/internal/encrypt"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/store"
 )
@@ -163,5 +165,55 @@ func TestTokensCRUD(t *testing.T) {
 	rows, err := s.ListTokens(ctx)
 	if err != nil || len(rows) != 1 {
 		t.Fatalf("ListTokens: %v len=%d", err, len(rows))
+	}
+}
+
+// 列级加密：description/resolution 落库是密文，读出来恢复明文。
+func TestCaseMemoryEncryptedAtRest(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "enc.db")
+	s, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	box, err := encrypt.New("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+	if err != nil {
+		t.Fatal(err)
+	}
+	encrypt.SetDefault(box)
+	defer encrypt.SetDefault(nil)
+
+	ctx := context.Background()
+	plain := "张三 电话13800138000 收件地址朝阳区"
+	if err := s.SaveCaseMemory(ctx, store.CaseMemory{
+		CaseNo: "C-ENC", SN: "SN-M1-0001", Model: "M1", FaultCode: "X",
+		Description: plain, Resolution: "更换 PSU",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// 直接读库：应是密文，不含明文
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var raw string
+	if err := db.QueryRow(`SELECT description FROM case_memory WHERE case_no='C-ENC'`).Scan(&raw); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(raw, "enc:v1:") || strings.Contains(raw, "张三") {
+		t.Fatalf("落库应是密文: %q", raw)
+	}
+
+	// 通过 store 读：应解密回明文
+	rows, err := s.ListCaseMemory(ctx, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Description != plain {
+		t.Fatalf("读出来应恢复明文: %+v", rows)
 	}
 }

@@ -11,9 +11,11 @@ import (
 	"time"
 
 	"xtool/agent-mvp/internal/activity"
+	"xtool/agent-mvp/internal/encrypt"
 	"xtool/agent-mvp/internal/llm"
 	"xtool/agent-mvp/internal/memory"
 	"xtool/agent-mvp/internal/rules"
+	"xtool/agent-mvp/internal/secret"
 	"xtool/agent-mvp/internal/skill"
 	"xtool/agent-mvp/internal/store"
 )
@@ -77,6 +79,19 @@ func Setup(log *slog.Logger) (*Env, error) {
 	if err != nil {
 		st.Close()
 		return nil, err
+	}
+
+	// 字段级加密：配了 DATA_ENCRYPTION_KEY 就启用，否则明文（本地开发）
+	if k := secret.String("DATA_ENCRYPTION_KEY"); k != "" {
+		box, err := encrypt.New(k)
+		if err != nil {
+			st.Close()
+			return nil, fmt.Errorf("DATA_ENCRYPTION_KEY 无效: %w", err)
+		}
+		encrypt.SetDefault(box)
+		log.Info("field encryption enabled (case_memory)")
+	} else {
+		log.Warn("DATA_ENCRYPTION_KEY 未设置：case_memory 以明文存储")
 	}
 	log.Info("skills loaded", "count", len(skills.All()))
 
