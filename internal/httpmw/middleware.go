@@ -5,10 +5,15 @@
 package httpmw
 
 import (
+	"log/slog"
 	"net/http"
 	"strconv"
 	"sync"
 	"time"
+
+	"github.com/google/uuid"
+
+	"xtool/agent-mvp/internal/metrics"
 )
 
 // ---- 限流：按 key 的令牌桶 ----
@@ -82,7 +87,7 @@ func (l *RateLimiter) Middleware(next http.Handler) http.Handler {
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// 探针必须免限流：k8s 探活频率固定，限流会导致容器被误杀
-		if r.URL.Path == "/healthz" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -118,4 +123,52 @@ func Timeout(h http.Handler, d time.Duration) http.Handler {
 		return h
 	}
 	return http.TimeoutHandler(h, d, `{"error":"request_timeout"}`)
+}
+
+// ---- 可观测：访问日志 + 指标 + 请求 ID ----
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	s.status = code
+	s.ResponseWriter.WriteHeader(code)
+}
+
+// Instrument 记录每个请求的指标与结构化访问日志，并返回 X-Request-Id。
+//
+// 指标 label 用 r.Pattern（Go 1.22+ 的路由模板，如 "GET /workorders/{no}"），
+// 而不是原始路径——原始路径含 case_no，会把指标基数打爆。
+func Instrument(m *metrics.Metrics, log *slog.Logger, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		id := uuid.NewString()
+		w.Header().Set("X-Request-Id", id)
+
+		start := time.Now()
+		rec := &statusRecorder{ResponseWriter: w, status: http.StatusOK}
+		next.ServeHTTP(rec, r)
+		dur := time.Since(start)
+
+		pattern := r.Pattern
+		if pattern == "" {
+			pattern = r.URL.Path
+		}
+		labels := map[string]string{
+			"method": r.Method,
+			"path":   pattern,
+			"status": strconv.Itoa(rec.status),
+		}
+		if m != nil {
+			m.Inc("http_requests_total", labels)
+			m.Observe("http_request_duration_seconds",
+				dur.Seconds(), map[string]string{"method": r.Method, "path": pattern})
+		}
+		if log != nil {
+			log.Info("http_request",
+				"request_id", id, "method", r.Method, "path", r.URL.Path,
+				"status", rec.status, "dur_ms", dur.Milliseconds())
+		}
+	})
 }

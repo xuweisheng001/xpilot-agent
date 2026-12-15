@@ -24,6 +24,7 @@ import (
 	"go.temporal.io/sdk/converter"
 
 	"xtool/agent-mvp/internal/app"
+	"xtool/agent-mvp/internal/metrics"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/rules"
 	"xtool/agent-mvp/internal/store"
@@ -406,5 +407,22 @@ func TestSignalTemporalError(t *testing.T) {
 	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/workorders/CASE-1/signals/human_review", strings.NewReader(`{"approved":true}`)))
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("Temporal 失败应 500，实际 %d", rec.Code)
+	}
+}
+
+func TestMetricsEndpoint(t *testing.T) {
+	m := metrics.New()
+	m.Inc("http_requests_total", map[string]string{"method": "GET", "path": "/healthz", "status": "200"})
+	rec := httptest.NewRecorder()
+	metricsHandler(m)(rec, httptest.NewRequest("GET", "/metrics", nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("期望 200，实际 %d", rec.Code)
+	}
+	if ct := rec.Header().Get("Content-Type"); !strings.Contains(ct, "text/plain") {
+		t.Fatalf("Content-Type 应为 Prometheus 文本格式，实际 %q", ct)
+	}
+	if !strings.Contains(rec.Body.String(), "# TYPE") {
+		t.Fatal("输出应包含 Prometheus 类型注释")
 	}
 }

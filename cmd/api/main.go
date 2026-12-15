@@ -17,6 +17,7 @@ import (
 
 	"xtool/agent-mvp/internal/app"
 	"xtool/agent-mvp/internal/httpmw"
+	"xtool/agent-mvp/internal/metrics"
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/router"
 	"xtool/agent-mvp/internal/rules"
@@ -45,9 +46,12 @@ func main() {
 	}
 	defer c.Close()
 
+	m := metrics.New()
+
 	mux := http.NewServeMux()
-	// 健康检查不鉴权：容器探针与负载均衡需要能匿名访问
+	// 健康检查与指标不鉴权：容器探针与 Prometheus 抓取需要能匿名访问
 	mux.HandleFunc("GET /healthz", healthzHandler(env.Store))
+	mux.HandleFunc("GET /metrics", metricsHandler(m))
 	mux.HandleFunc("POST /ask", askHandler(env.Store, env.Rules))
 	mux.HandleFunc("POST /workorders", startHandler(c))
 	mux.HandleFunc("GET /workorders/{no}", queryHandler(c))
@@ -62,6 +66,8 @@ func main() {
 		handler = httpmw.Timeout(handler, d)
 		log.Info("request timeout enabled", "seconds", d.Seconds())
 	}
+	// 最外层：记录所有请求的指标与访问日志
+	handler = httpmw.Instrument(m, log, handler)
 
 	addr := os.Getenv("API_ADDR")
 	if addr == "" {
@@ -95,6 +101,14 @@ func main() {
 	}
 }
 
+// metricsHandler 以 Prometheus 文本格式输出指标。
+func metricsHandler(m *metrics.Metrics) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		m.WritePrometheus(w)
+	}
+}
+
 // healthzHandler 返回服务与数据库的存活状态，供容器 liveness/readiness 探针使用。
 func healthzHandler(st *store.Store) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -117,7 +131,7 @@ func withAuth(log *slog.Logger, next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/healthz" {
+		if r.URL.Path == "/healthz" || r.URL.Path == "/metrics" {
 			next.ServeHTTP(w, r)
 			return
 		}
