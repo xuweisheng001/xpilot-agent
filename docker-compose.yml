@@ -1,0 +1,79 @@
+# 一键起完整环境：Temporal + Postgres + worker + api
+#
+#   docker compose up --build
+#   curl localhost:8080/healthz
+#
+# 模型配置从同目录 .env 读取（见 .env.example）。不配 LLM_* 会自动走离线桩。
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: temporal
+      POSTGRES_PASSWORD: temporal
+      POSTGRES_DB: temporal
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U temporal"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  temporal:
+    image: temporalio/auto-setup:1.25.2
+    environment:
+      - DB=postgres12
+      - DB_PORT=5432
+      - POSTGRES_USER=temporal
+      - POSTGRES_PWD=temporal
+      - POSTGRES_SEEDS=postgres
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "7233:7233" # gRPC，本地调试可直连
+
+  worker:
+    build: .
+    command: ["/app/worker"]
+    restart: unless-stopped
+    environment:
+      TEMPORAL_HOST: temporal:7233
+      DB_PATH: /data/xtool.db
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MOCK: ${LLM_MOCK:-}
+    volumes:
+      - data:/data
+    depends_on:
+      - temporal
+
+  api:
+    build: .
+    command: ["/app/api"]
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      TEMPORAL_HOST: temporal:7233
+      DB_PATH: /data/xtool.db
+      API_TOKEN: ${API_TOKEN:-}
+      LLM_BASE_URL: ${LLM_BASE_URL:-}
+      LLM_MODEL: ${LLM_MODEL:-}
+      LLM_API_KEY: ${LLM_API_KEY:-}
+      LLM_MOCK: ${LLM_MOCK:-}
+    volumes:
+      - data:/data
+    depends_on:
+      - temporal
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://localhost:8080/healthz"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+volumes:
+  pgdata:
+  data:

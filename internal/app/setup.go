@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"xtool/agent-mvp/internal/activity"
@@ -17,6 +18,20 @@ import (
 
 // TaskQueue 是 Temporal 的任务队列名。
 const TaskQueue = "xtool-workorder"
+
+// DBPath 解析 SQLite 路径。优先读 DB_PATH（容器里会是 /data/xtool.db），
+// 否则用当前目录的 xtool.db。返回值是可直接交给 store.Open 的 DSN。
+func DBPath() string {
+	p := os.Getenv("DB_PATH")
+	if p == "" {
+		p = "xtool.db"
+	}
+	if strings.HasPrefix(p, "file:") || p == ":memory:" {
+		return p
+	}
+	// SQLite 并发写会互相阻塞，统一挂上 busy_timeout
+	return "file:" + p + "?_pragma=busy_timeout(5000)"
+}
 
 // Env 是装配好的运行环境。
 type Env struct {

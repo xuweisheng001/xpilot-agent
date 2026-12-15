@@ -130,6 +130,9 @@ func Open(path string) (*Store, error) {
 // Close 关闭连接。
 func (s *Store) Close() error { return s.db.Close() }
 
+// Ping 探测数据库可用性，供 /healthz 使用。
+func (s *Store) Ping() error { return s.db.Ping() }
+
 func (s *Store) seed() error {
 	var n int
 	if err := s.db.QueryRow(`SELECT COUNT(*) FROM devices`).Scan(&n); err != nil {

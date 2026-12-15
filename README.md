@@ -40,6 +40,10 @@ cmd/simulate    零依赖剧本（进程内引擎，不需要 Temporal 服务）
 cmd/eval        离线评测：top-1 准确率 / 转人工率 / 延迟 / token 成本
 cmd/ctxdemo     上下文装配演示：不同预算下保留/折叠多少轮（不调用模型）
 cmd/cost        token 台账归因：按 Agent / 用途 / 工单拆解，找异常工单
+Dockerfile      多阶段构建（静态二进制 + alpine），worker/api 共用一个镜像
+docker-compose  一键起 Temporal + Postgres + worker + api
+.github/        CI：gofmt + vet + test -race + build + 镜像构建
+docs/RELEASE.md 部署、环境变量、发布检查清单、回滚、已知限制
 cmd/route       意图分流评测：分流比、意图准确率、误分流数
 docs/           技术债务与缺陷的闭环记录（每个问题一份，见 docs/README.md）
 cmd/probe       模型调试探针：打印原始输出与 schema 校验结果
@@ -640,3 +644,25 @@ block 数组且带 `cache_control`，user 必须还是字符串。
 **过程中还修了一个计价 bug**（[TD-011](docs/tech-debt/TD-011-eval-cost-ignored-cache.md)）：
 两次 A/B 的成本一模一样，命中率却差 18pp——查出来评测自己写了一套计价、
 没读 `cached_tokens`，而台账那套是对的。同一指标两处算法，必然分叉。
+
+## 18. 部署
+
+```bash
+cp .env.example .env         # 可选：填 LLM_* 和 API_TOKEN
+docker compose up --build    # Temporal + Postgres + worker + api
+curl localhost:8080/healthz  # {"status":"ok","db":"ok"}
+```
+
+不配 `LLM_*` 会自动走离线桩，整条链路仍然能跑。
+
+**上线相关的最小能力**（本轮补齐）：
+
+| 能力 | 实现 |
+|---|---|
+| 健康检查 | `GET /healthz`（免鉴权，含 DB ping） |
+| 鉴权 | `API_TOKEN` → 所有业务端点要求 `Authorization: Bearer <token>` |
+| 优雅关闭 | 收到 SIGTERM 后 `srv.Shutdown(10s)`，等在飞请求结束 |
+| 静态二进制 | `CGO_ENABLED=0`，SQLite 是纯 Go 实现，能直接跑在 alpine |
+| 配置外置 | `DB_PATH` / `TEMPORAL_HOST` / `LLM_*` / `API_TOKEN` 全部走环境变量 |
+
+完整的环境变量表、发布检查清单、回滚方式、已知限制见 [docs/RELEASE.md](docs/RELEASE.md)。

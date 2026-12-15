@@ -1,4 +1,4 @@
-.PHONY: help simulate eval ctxdemo cost route dev worker demo api test vet tidy clean
+.PHONY: help simulate eval ctxdemo cost route dev worker demo api test vet tidy clean docker-build up down logs
 
 help:
 	@echo "make simulate - 零依赖跑完整剧本（不需要服务）"
@@ -51,3 +51,15 @@ tidy:
 
 clean:
 	rm -f xtool.db xtool.db-shm xtool.db-wal
+
+docker-build:
+	docker build -t xtool-agent-mvp:dev .
+
+up:
+	docker compose up --build -d
+
+down:
+	docker compose down
+
+logs:
+	docker compose logs -f --tail=100

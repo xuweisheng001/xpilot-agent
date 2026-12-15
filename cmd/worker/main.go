@@ -16,7 +16,7 @@ func main() {
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 	slog.SetDefault(log)
 
-	env, err := app.Setup(log, "file:xtool.db?_pragma=busy_timeout(5000)")
+	env, err := app.Setup(log, app.DBPath())
 	if err != nil {
 		log.Error("setup failed", "err", err)
 		os.Exit(1)

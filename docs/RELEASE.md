@@ -1,0 +1,104 @@
+# 部署与发布
+
+## 1. 两种方式
+
+### A. docker compose（推荐）
+
+```bash
+cp .env.example .env        # 可选：填 LLM_* 与 API_TOKEN
+docker compose up --build   # Temporal + Postgres + worker + api
+
+curl localhost:8080/healthz
+```
+
+起完会有：
+
+| 服务 | 端口 | 说明 |
+|---|---|---|
+| api | 8080 | HTTP 接口，`/healthz` 免鉴权 |
+| worker | — | Temporal worker |
+| temporal | 7233 | 可本地直连调试（`TEMPORAL_HOST=127.0.0.1:7233`） |
+| postgres | — | 只给 Temporal 用（业务数据仍在 SQLite） |
+
+不配 `LLM_*` 会自动走离线桩，整条链路仍可跑通。
+
+### B. 直接跑二进制
+
+```bash
+go build -o bin/worker ./cmd/worker
+go build -o bin/api    ./cmd/api
+
+DB_PATH=/var/lib/xtool/xtool.db TEMPORAL_HOST=127.0.0.1:7233 ./bin/worker &
+API_TOKEN=xxx ./bin/api &
+```
+
+二进制是静态的（`CGO_ENABLED=0`，SQLite 用纯 Go 实现），可以直接放进
+`alpine` 或者 scratch 变体镜像。
+
+---
+
+## 2. 环境变量
+
+| 变量 | 默认 | 说明 |
+|---|---|---|
+| `DB_PATH` | `xtool.db` | SQLite 文件路径；容器里是 `/data/xtool.db` |
+| `TEMPORAL_HOST` | `127.0.0.1:7233` | Temporal 地址 |
+| `API_ADDR` | `:8080` | API 监听地址 |
+| `API_TOKEN` | 空（**不鉴权**） | 设置后所有业务端点要求 `Authorization: Bearer <token>` |
+| `LLM_BASE_URL` | 空 | OpenAI 兼容端点；空则走离线桩 |
+| `LLM_MODEL` | 空 | 模型名 |
+| `LLM_API_KEY` | 空 | |
+| `LLM_MOCK` | 空 | `1` 强制离线桩 |
+| `PROMPT_CACHE` | 自动 | `on`/`off` 覆盖显式缓存开关（DashScope 默认 on） |
+| `CTX_BUDGET` | `8000` | 单次请求上下文预算（token） |
+| `WORKORDER_TOKEN_BUDGET` | `60000` | 单工单模型预算 |
+| `RECALL` | 关 | `on` 开启情景记忆召回（A/B 结论见 README §15） |
+| `EMBED_BASE_URL` / `EMBED_MODEL` / `EMBED_API_KEY` | 回退到 `LLM_*` | 向量化配置 |
+
+---
+
+## 3. 发布前检查清单
+
+**必须通过**
+
+- [ ] `go vet ./...` 无输出
+- [ ] `go test -race ./...` 全绿（72 个用例，全离线，不需要 secret）
+- [ ] `gofmt -l .` 为空
+- [ ] `go run ./cmd/simulate` 三个场景都能走到 `done`
+- [ ] `curl -s localhost:8080/healthz` 返回 `{"status":"ok"}`
+
+**配置确认**
+
+- [ ] `API_TOKEN` 已设置（否则日志会打 WARN，接口裸奔）
+- [ ] `LLM_*` 已设置，或明确知道要走离线桩
+- [ ] `DB_PATH` 指向持久化卷（容器里默认 `/data/xtool.db`）
+
+**可选验证（需要真实模型）**
+
+- [ ] `go run ./cmd/eval` 通过
+- [ ] `go run ./cmd/route` 分流正常
+
+---
+
+## 4. 回滚
+
+| 层 | 做法 |
+|---|---|
+| 镜像 | compose 把 `image:tag` 钉回上个版本，`docker compose up -d` |
+| 数据 | SQLite 单文件，备份即拷贝 `xtool.db`（注意先停 worker） |
+| 流程 | Temporal 进程重启后从历史恢复；在用工作流不受影响 |
+
+**注意**：Temporal 的 workflow 代码变更要用 `workflow.GetVersion` 保护，
+不能直接改分支逻辑——否则在途工单重放会走新代码，可能非确定性失败。
+
+---
+
+## 5. 已知限制（上线前必须知道）
+
+| 限制 | 影响 | 缓解 |
+|---|---|---|
+| **SQLite 单文件** | 只能单副本；多写会锁（TD-010 修过） | 单副本部署；要扩副本得换 PostgreSQL（`store` 用的是 `database/sql`，换驱动主要改 DSN） |
+| **无请求限流** | 单点可被打满 | 只在可信网络暴露，或前置网关限流 |
+| **`temporal server start-dev` 是开发模式** | 内存持久化，重启丢数据 | 生产用 Temporal Cloud 或自建集群（compose 里用的是 auto-setup + Postgres） |
+| **无 schema 版本管理** | 建表是 `CREATE TABLE IF NOT EXISTS`，加列需手工 | 小版本够用；要演进就引入迁移工具 |
+| **无 OTel** | 只有 slog 结构化日志 + trace_id | 计划内（见 README 第 7 节"已知省略"） |

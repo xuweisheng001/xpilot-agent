@@ -1,10 +1,14 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"os"
+	"os/signal"
+	"syscall"
 	"time"
 
 	"go.temporal.io/sdk/client"
@@ -20,7 +24,7 @@ import (
 func main() {
 	log := slog.New(slog.NewTextHandler(os.Stdout, &slog.HandlerOptions{Level: slog.LevelInfo}))
 
-	env, err := app.Setup(log, "file:xtool.db?_pragma=busy_timeout(5000)")
+	env, err := app.Setup(log, app.DBPath())
 	if err != nil {
 		log.Error("setup failed", "err", err)
 		os.Exit(1)
@@ -39,19 +43,79 @@ func main() {
 	defer c.Close()
 
 	mux := http.NewServeMux()
+	// 健康检查不鉴权：容器探针与负载均衡需要能匿名访问
+	mux.HandleFunc("GET /healthz", healthzHandler(env.Store))
 	mux.HandleFunc("POST /ask", askHandler(env.Store, env.Rules))
 	mux.HandleFunc("POST /workorders", startHandler(c))
 	mux.HandleFunc("GET /workorders/{no}", queryHandler(c))
 	mux.HandleFunc("POST /workorders/{no}/signals/{name}", signalHandler(c))
 
+	handler := withAuth(log, mux)
+
 	addr := os.Getenv("API_ADDR")
 	if addr == "" {
 		addr = ":8080"
 	}
-	log.Info("api listening", "addr", addr)
-	if err := http.ListenAndServe(addr, mux); err != nil {
-		log.Error("server exited", "err", err)
+	srv := &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
 	}
+
+	// 优雅关闭：收到 SIGINT/SIGTERM 后停止接新请求，等在飞请求结束。
+	// 容器编排里滚动发布就是靠这个避免"杀容器丢掉正在处理的请求"。
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	go func() {
+		log.Info("api listening", "addr", addr, "auth", os.Getenv("API_TOKEN") != "")
+		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Error("server exited", "err", err)
+			stop()
+		}
+	}()
+
+	<-ctx.Done()
+	log.Info("shutting down")
+	shutCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if err := srv.Shutdown(shutCtx); err != nil {
+		log.Error("shutdown error", "err", err)
+	}
+}
+
+// healthzHandler 返回服务与数据库的存活状态，供容器 liveness/readiness 探针使用。
+func healthzHandler(st *store.Store) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if err := st.Ping(); err != nil {
+			http.Error(w, `{"status":"degraded","db":"unreachable"}`, http.StatusServiceUnavailable)
+			return
+		}
+		writeJSON(w, map[string]any{"status": "ok", "db": "ok"})
+	}
+}
+
+// withAuth 给所有业务端点加 Bearer 鉴权。
+//
+// 没有配置 API_TOKEN 时放行（本地开发），但会打一条 WARN——
+// 因为"忘了配 token 就上公网"是这类 demo 服务最常见的事故。
+func withAuth(log *slog.Logger, next http.Handler) http.Handler {
+	token := os.Getenv("API_TOKEN")
+	if token == "" {
+		log.Warn("API_TOKEN 未设置：接口处于无鉴权状态，不要暴露到公网")
+		return next
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer "+token {
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // askHandler 是意图分流的入口：能直达的直接回答（零 token），

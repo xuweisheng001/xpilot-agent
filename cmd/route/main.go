@@ -19,6 +19,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"xtool/agent-mvp/internal/app"
 	"xtool/agent-mvp/internal/cost"
 	"xtool/agent-mvp/internal/router"
 	"xtool/agent-mvp/internal/rules"
@@ -42,7 +43,7 @@ func main() {
 	file := flag.String("file", filepath.Join("testdata", "ask_cases.jsonl"), "用例路径")
 	flag.Parse()
 
-	st, err := store.Open("file:xtool.db?_pragma=busy_timeout(5000)")
+	st, err := store.Open(app.DBPath())
 	if err != nil {
 		fmt.Println("打开数据库失败:", err)
 		return
