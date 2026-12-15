@@ -3,6 +3,8 @@ package llm
 import (
 	"context"
 	"fmt"
+
+	"xtool/agent-mvp/internal/metrics"
 )
 
 // Fallback 依次尝试多个 Completer：前一个失败就换下一个。
@@ -37,6 +39,14 @@ func (f *Fallback) Complete(ctx context.Context, req Request) (Response, error) 
 	for i, c := range f.list {
 		resp, err := c.Complete(ctx, req)
 		if err == nil {
+			if i > 0 {
+				// 降级命中：记指标（按实际应答的模型），否则"悄悄降级"无法被发现
+				model := resp.Model
+				if model == "" {
+					model = "unknown"
+				}
+				metrics.Default.Inc("llm_fallback_total", map[string]string{"model": model})
+			}
 			return resp, nil
 		}
 		lastErr = err
@@ -44,7 +54,6 @@ func (f *Fallback) Complete(ctx context.Context, req Request) (Response, error) 
 		if ctx.Err() != nil {
 			break
 		}
-		_ = i
 	}
 	return Response{}, fmt.Errorf("llm: all %d providers failed, last: %w", len(f.list), lastErr)
 }

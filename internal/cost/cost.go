@@ -50,8 +50,25 @@ type Prices struct {
 	CachedPerM float64 // 命中缓存的输入
 }
 
-// DefaultPrices 取主流模型中档的公开价量级。
+// DefaultPrices 取主流模型中档的公开价量级（未知模型的兜底价目）。
 var DefaultPrices = Prices{InPerM: 0.40, OutPerM: 1.20, CachedPerM: 0.08}
+
+// ModelPrices 按模型覆盖价目（每百万 token，美元）。
+// 同样是【假设】量级——换供应商/调价时只改这里，公式不用动。
+var ModelPrices = map[string]Prices{
+	"qwen-plus":     {InPerM: 0.80, OutPerM: 2.00, CachedPerM: 0.16},
+	"qwen-turbo":    {InPerM: 0.30, OutPerM: 0.60, CachedPerM: 0.06},
+	"qwen-max":      {InPerM: 2.40, OutPerM: 9.60, CachedPerM: 0.48},
+	"deepseek-chat": {InPerM: 0.27, OutPerM: 1.10, CachedPerM: 0.07},
+}
+
+// PriceFor 返回指定模型的价目；空或未知模型回退 DefaultPrices。
+func PriceFor(model string) Prices {
+	if p, ok := ModelPrices[model]; ok {
+		return p
+	}
+	return DefaultPrices
+}
 
 // Sum 是一组账目的合计。
 type Sum struct {
@@ -107,7 +124,9 @@ type Report struct {
 }
 
 // Aggregate 聚合账目。entries 为空时返回零值，不报错。
-func Aggregate(entries []Entry, p Prices) Report {
+// 每条账目按自己的 Model 取价目（PriceFor），所以主模型和 fallback 模型的
+// 成本不会混在一起算——降级到便宜模型时金额会正确下降。
+func Aggregate(entries []Entry) Report {
 	r := Report{
 		ByAgent:   map[string]Sum{},
 		ByPurpose: map[string]Sum{},
@@ -115,6 +134,7 @@ func Aggregate(entries []Entry, p Prices) Report {
 
 	perCase := map[string]*Sum{}
 	for _, e := range entries {
+		p := PriceFor(e.Model)
 		r.Total.Add(e, p)
 
 		a := r.ByAgent[e.Agent]

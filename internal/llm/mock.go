@@ -39,6 +39,7 @@ func (m *Mock) Complete(_ context.Context, req Request) (Response, error) {
 			content := m.Finals[idx]
 			return Response{
 				Content: content,
+				Model:   "mock",
 				Usage:   Usage{PromptTokens: 1800, CompletionTokens: 220},
 			}, nil
 		}
@@ -47,6 +48,7 @@ func (m *Mock) Complete(_ context.Context, req Request) (Response, error) {
 	// 第一轮：让模型"先查设备日志"
 	return Response{
 		ToolCalls: []ToolCall{{ID: "call_mock_1", Name: m.ToolName, Args: m.ToolArgs}},
+		Model:     "mock",
 		Usage:     Usage{PromptTokens: 1200, CompletionTokens: 40},
 	}, nil
 }

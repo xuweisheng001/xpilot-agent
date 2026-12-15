@@ -111,20 +111,30 @@ func Setup(log *slog.Logger) (*Env, error) {
 	if mock {
 		log.Warn("model gateway: 离线桩（未配置 LLM_BASE_URL/LLM_MODEL，或 LLM_MOCK=1）")
 	}
+	// 熔断器包在【每个 provider】上，而不是整条降级链外面：
+	// 主模型连续失败熔断后，fallback 仍然可用（否则降级链在熔断时形同虚设）。
+	threshold, _ := strconv.Atoi(os.Getenv("LLM_BREAKER_FAILURES"))
+	cooldownS, _ := strconv.Atoi(os.Getenv("LLM_BREAKER_COOLDOWN_S"))
+	withBreaker := func(c llm.Completer) llm.Completer {
+		if threshold > 0 {
+			return llm.NewBreaker(c, threshold, time.Duration(cooldownS)*time.Second)
+		}
+		return c
+	}
+	if threshold > 0 && completer != nil {
+		log.Info("llm circuit breaker enabled", "threshold", threshold, "cooldown_s", cooldownS)
+	}
 	// 降级链：主模型失败时自动换 LLM_FALLBACK_MODEL（通常是更便宜的型号）
 	if c, ok := completer.(*llm.Client); ok {
+		primary := withBreaker(c)
 		if fb := os.Getenv("LLM_FALLBACK_MODEL"); fb != "" && fb != c.Model {
-			completer = llm.NewFallback(c, c.WithModel(fb))
+			completer = llm.NewFallback(primary, withBreaker(c.WithModel(fb)))
 			log.Info("llm fallback chain enabled", "primary", c.Model, "fallback", fb)
+		} else {
+			completer = primary
 		}
-	}
-	if completer != nil {
-		threshold, _ := strconv.Atoi(os.Getenv("LLM_BREAKER_FAILURES"))
-		cooldownS, _ := strconv.Atoi(os.Getenv("LLM_BREAKER_COOLDOWN_S"))
-		if threshold > 0 {
-			completer = llm.NewBreaker(completer, threshold, time.Duration(cooldownS)*time.Second)
-			log.Info("llm circuit breaker enabled", "threshold", threshold, "cooldown_s", cooldownS)
-		}
+	} else if completer != nil {
+		completer = withBreaker(completer)
 	}
 
 	// 情景记忆：表为空时用内置历史案例播种，然后建内存索引。

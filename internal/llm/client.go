@@ -79,6 +79,8 @@ type Response struct {
 	Content   string
 	ToolCalls []ToolCall
 	Usage     Usage
+	// Model 是实际应答的模型名（主模型还是 fallback、以及按模型价目记账都靠它）
+	Model string
 }
 
 // Completer 屏蔽"真模型"与"离线桩"的差异，便于单测和演示。
@@ -257,6 +259,7 @@ func (c *Client) Complete(ctx context.Context, req Request) (Response, error) {
 
 	out := Response{
 		Content: parsed.Choices[0].Message.Content,
+		Model:   c.Model,
 		Usage: Usage{
 			PromptTokens:     parsed.Usage.PromptTokens,
 			CompletionTokens: parsed.Usage.CompletionTokens,

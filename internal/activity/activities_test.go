@@ -483,3 +483,62 @@ func TestDiagnoseRedactsEvidence(t *testing.T) {
 		t.Fatalf("应替换为占位符: %s", ref)
 	}
 }
+
+// 单工单预算超限：usage 超过 WorkOrderTokenBudget 时 llm_budget_exceeded_total 应 +1。
+func TestDiagnoseBudgetExceededMetric(t *testing.T) {
+	st := setup(t)
+	eng, _ := rules.New()
+	sk, _ := skill.Load()
+	Init(Deps{
+		Store: st, Rules: eng, Skills: sk,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), MockMode: true,
+		// 均摊到 3 个采样后仍够跑完（>1240），但 3 个采样合计 9780 > 4000 → 超限
+		WorkOrderTokenBudget: 4000,
+	})
+	metrics.Default = metrics.New()
+
+	if _, err := Diagnose(context.Background(), model.Snapshot{
+		CaseNo: "C-B", SN: "SN-M1-0001", Model: "M1", Description: "laser no output",
+		FaultCodeCandidates: []string{"LASER_NO_OUTPUT"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if got := metrics.Default.Snapshot()["llm_budget_exceeded_total"]; got != 1 {
+		t.Fatalf("超限应记 1 次 llm_budget_exceeded_total，实际 %v", got)
+	}
+}
+
+// 成本台账应带上应答模型名（按模型价目 + 看出是否发生了降级）。
+func TestRunnerRecordsModelInLedger(t *testing.T) {
+	st := setup(t)
+	eng, _ := rules.New()
+	sk, _ := skill.Load()
+	Init(Deps{
+		Store: st, Rules: eng, Skills: sk,
+		Log: slog.New(slog.NewTextHandler(io.Discard, nil)), MockMode: true,
+		CostSink: st,
+	})
+	if _, err := Diagnose(context.Background(), model.Snapshot{
+		CaseNo: "C-MODEL", SN: "SN-M1-0001", Model: "M1", Description: "laser no output",
+		FaultCodeCandidates: []string{"LASER_NO_OUTPUT"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := st.CostEntries(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, e := range entries {
+		if e.CaseNo != "C-MODEL" {
+			continue
+		}
+		found = true
+		if e.Model != "mock" {
+			t.Fatalf("台账应记录应答模型名，实际 %q", e.Model)
+		}
+	}
+	if !found {
+		t.Fatal("应有 C-MODEL 的台账记录")
+	}
+}

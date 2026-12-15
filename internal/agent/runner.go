@@ -196,7 +196,7 @@ func (r *Runner) record(ctx context.Context, resp llm.Response, latency time.Dur
 		Purpose:   purpose,
 		Sample:    r.Sample,
 		Iteration: 0,
-		Model:     "",
+		Model:     resp.Model,
 		Prompt:    resp.Usage.PromptTokens,
 		Complete:  resp.Usage.CompletionTokens,
 		Cached:    resp.Usage.CachedTokens,

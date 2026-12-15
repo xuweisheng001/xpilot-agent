@@ -9,6 +9,7 @@ import (
 
 type stubCompleter struct {
 	err   error
+	model string
 	calls int
 }
 
@@ -17,7 +18,7 @@ func (s *stubCompleter) Complete(context.Context, Request) (Response, error) {
 	if s.err != nil {
 		return Response{}, s.err
 	}
-	return Response{Content: "ok"}, nil
+	return Response{Content: "ok", Model: s.model}, nil
 }
 
 func TestBreakerOpensAfterThreshold(t *testing.T) {

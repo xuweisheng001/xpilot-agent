@@ -40,7 +40,7 @@ func main() {
 		return
 	}
 
-	rep := cost.Aggregate(entries, cost.DefaultPrices)
+	rep := cost.Aggregate(entries)
 
 	fmt.Printf("账目 %d 条，涉及 %d 张工单\n\n", rep.Total.Calls, len(rep.Cases))
 
@@ -64,7 +64,7 @@ func main() {
 
 	fmt.Printf("\n缓存命中率：%.1f%%（命中 %d / 输入 %d token）\n",
 		rep.Total.CacheRate(), rep.Total.Cached, rep.Total.Prompt)
-	fmt.Printf("合计成本    ：$%.4f（按 $%.2f/M in、$%.2f/M cached、$%.2f/M out 估算）\n",
+	fmt.Printf("合计成本    ：$%.4f（按模型价目估算；未知模型用兜底 $%.2f/M in、$%.2f/M cached、$%.2f/M out）\n",
 		rep.Total.Cost, cost.DefaultPrices.InPerM, cost.DefaultPrices.CachedPerM, cost.DefaultPrices.OutPerM)
 
 	fmt.Println("\n排查顺序建议：")
