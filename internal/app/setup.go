@@ -66,6 +66,9 @@ type Env struct {
 
 // Setup 打开数据库、编译规则、配置模型网关。
 func Setup(log *slog.Logger) (*Env, error) {
+	// 密钥来源：有 VAULT_ADDR 走 Vault（Env 兜底），否则环境变量
+	secret.SetDefault(secret.FromEnv(os.Getenv))
+
 	st, err := OpenStore()
 	if err != nil {
 		return nil, err

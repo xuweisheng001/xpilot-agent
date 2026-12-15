@@ -25,6 +25,8 @@ var migrations = []migration{
 	{version: 3, sqlite: sqliteV3, pg: pgV3},
 	{version: 4, sqlite: sqliteV4, pg: pgV4},
 	{version: 5, sqlite: sqliteV5, pg: pgV5},
+	{version: 6, sqlite: sqliteV6, pg: pgV6},
+	{version: 7, sqlite: sqliteV7, pg: pgV7},
 }
 
 const sqliteV1 = `
@@ -238,6 +240,34 @@ const pgV5 = `
 ALTER TABLE audit_log ADD COLUMN ip TEXT NOT NULL DEFAULT '';
 ALTER TABLE audit_log ADD COLUMN ua TEXT NOT NULL DEFAULT '';
 ALTER TABLE audit_log ADD COLUMN request_id TEXT NOT NULL DEFAULT '';
+`
+
+// v6：审计归档锚点——归档删掉旧行后，哈希链校验要从锚点继续。
+const sqliteV6 = `
+CREATE TABLE IF NOT EXISTS audit_archive_meta (
+  id          INTEGER PRIMARY KEY,
+  last_id     INTEGER NOT NULL,
+  last_hash   TEXT NOT NULL,
+  updated_ts  INTEGER NOT NULL
+);
+`
+const pgV6 = `
+CREATE TABLE IF NOT EXISTS audit_archive_meta (
+  id          INTEGER PRIMARY KEY,
+  last_id     BIGINT NOT NULL,
+  last_hash   TEXT NOT NULL,
+  updated_ts  BIGINT NOT NULL
+);
+`
+
+// v7：token 使用统计（调用次数 / 最近使用时间）。
+const sqliteV7 = `
+ALTER TABLE api_tokens ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE api_tokens ADD COLUMN last_used_ts INTEGER NOT NULL DEFAULT 0;
+`
+const pgV7 = `
+ALTER TABLE api_tokens ADD COLUMN use_count BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE api_tokens ADD COLUMN last_used_ts BIGINT NOT NULL DEFAULT 0;
 `
 
 // applyMigrations 按版本号补迁移，幂等。

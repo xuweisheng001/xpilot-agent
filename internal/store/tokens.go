@@ -7,14 +7,16 @@ import (
 
 // APIToken 是运行时签发的 API token 记录（只存哈希，不存明文）。
 type APIToken struct {
-	ID        int64
-	TokenHash string
-	Role      string
-	Subject   string
-	Scopes    string // "|" 分隔的 S/N 列表；空 = 不限
-	ExpiresTS int64  // 0 = 不过期
-	Revoked   bool
-	CreatedTS int64
+	ID         int64
+	TokenHash  string
+	Role       string
+	Subject    string
+	Scopes     string // "|" 分隔的 S/N 列表；空 = 不限
+	ExpiresTS  int64  // 0 = 不过期
+	Revoked    bool
+	CreatedTS  int64
+	UseCount   int64
+	LastUsedTS int64
 }
 
 // CreateToken 写入一条 token 记录，返回自增 ID。
@@ -37,9 +39,9 @@ func (s *Store) LookupToken(ctx context.Context, hash string) (APIToken, bool, e
 	var t APIToken
 	var revoked int
 	err := s.queryRow(ctx,
-		`SELECT id,token_hash,role,subject,scopes,expires_ts,revoked,created_ts
+		`SELECT id,token_hash,role,subject,scopes,expires_ts,revoked,created_ts,use_count,last_used_ts
 		 FROM api_tokens WHERE token_hash=?`, hash).
-		Scan(&t.ID, &t.TokenHash, &t.Role, &t.Subject, &t.Scopes, &t.ExpiresTS, &revoked, &t.CreatedTS)
+		Scan(&t.ID, &t.TokenHash, &t.Role, &t.Subject, &t.Scopes, &t.ExpiresTS, &revoked, &t.CreatedTS, &t.UseCount, &t.LastUsedTS)
 	if err != nil {
 		return APIToken{}, false, nil
 	}
@@ -50,7 +52,7 @@ func (s *Store) LookupToken(ctx context.Context, hash string) (APIToken, bool, e
 // ListTokens 列出全部 token 记录（按创建时间倒序）。
 func (s *Store) ListTokens(ctx context.Context) ([]APIToken, error) {
 	rows, err := s.query(ctx,
-		`SELECT id,token_hash,role,subject,scopes,expires_ts,revoked,created_ts
+		`SELECT id,token_hash,role,subject,scopes,expires_ts,revoked,created_ts,use_count,last_used_ts
 		 FROM api_tokens ORDER BY id DESC`)
 	if err != nil {
 		return nil, err
@@ -61,7 +63,7 @@ func (s *Store) ListTokens(ctx context.Context) ([]APIToken, error) {
 	for rows.Next() {
 		var t APIToken
 		var revoked int
-		if err := rows.Scan(&t.ID, &t.TokenHash, &t.Role, &t.Subject, &t.Scopes, &t.ExpiresTS, &revoked, &t.CreatedTS); err != nil {
+		if err := rows.Scan(&t.ID, &t.TokenHash, &t.Role, &t.Subject, &t.Scopes, &t.ExpiresTS, &revoked, &t.CreatedTS, &t.UseCount, &t.LastUsedTS); err != nil {
 			return nil, err
 		}
 		t.Revoked = revoked == 1
@@ -73,5 +75,13 @@ func (s *Store) ListTokens(ctx context.Context) ([]APIToken, error) {
 // RevokeToken 吊销指定 id 的 token。
 func (s *Store) RevokeToken(ctx context.Context, id int64) error {
 	_, err := s.exec(ctx, `UPDATE api_tokens SET revoked=1 WHERE id=?`, id)
+	return err
+}
+
+// TouchToken 记录一次成功使用（调用次数 +1，更新最近使用时间）。
+func (s *Store) TouchToken(ctx context.Context, id int64) error {
+	_, err := s.exec(ctx,
+		`UPDATE api_tokens SET use_count=use_count+1, last_used_ts=? WHERE id=?`,
+		time.Now().Unix(), id)
 	return err
 }

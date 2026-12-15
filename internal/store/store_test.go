@@ -3,9 +3,11 @@ package store_test
 import (
 	"context"
 	"database/sql"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"xtool/agent-mvp/internal/encrypt"
 	"xtool/agent-mvp/internal/model"
@@ -162,8 +164,15 @@ func TestTokensCRUD(t *testing.T) {
 	if !rec.Revoked {
 		t.Fatal("吊销后 Revoked 应为 true")
 	}
+	if err := s.TouchToken(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	rec, _, _ = s.LookupToken(ctx, "h1")
+	if rec.UseCount != 1 || rec.LastUsedTS == 0 {
+		t.Fatalf("TouchToken 后应有使用统计: %+v", rec)
+	}
 	rows, err := s.ListTokens(ctx)
-	if err != nil || len(rows) != 1 {
+	if err != nil || len(rows) != 1 || rows[0].UseCount != 1 {
 		t.Fatalf("ListTokens: %v len=%d", err, len(rows))
 	}
 }
@@ -215,5 +224,61 @@ func TestCaseMemoryEncryptedAtRest(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].Description != plain {
 		t.Fatalf("读出来应恢复明文: %+v", rows)
+	}
+}
+
+// 审计归档：旧行导出 JSONL 并从热表删除，哈希链从锚点继续校验，删完触发器恢复。
+func TestAuditArchiveAndRetention(t *testing.T) {
+	dir := t.TempDir()
+	s, err := store.Open(filepath.Join(dir, "arch.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+
+	base := time.Now().Unix()
+	for i := 0; i < 5; i++ {
+		if err := s.AddAudit(ctx, store.AuditEntry{
+			Actor: "a", Action: "act", Resource: "r", Result: "ok",
+			AtTS: base - int64(10-i)*1000, // 最早在前
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// cutoff 落在第 3 条（base-8000）与第 4 条（base-7000）之间 → 归档前 3 条
+	res, err := s.ArchiveAudit(ctx, base-7500, filepath.Join(dir, "archive"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Archived != 3 {
+		t.Fatalf("应归档 3 条，实际 %d", res.Archived)
+	}
+	data, err := os.ReadFile(res.File)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(strings.TrimSpace(string(data)), "\n") + 1; n != 3 {
+		t.Fatalf("归档文件应 3 行，实际 %d: %s", n, data)
+	}
+	left, err := s.ListAudits(ctx, 10)
+	if err != nil || len(left) != 2 {
+		t.Fatalf("热表应剩 2 条，实际 %d err=%v", len(left), err)
+	}
+	if n, err := s.VerifyAuditChain(ctx); err != nil || n != 0 {
+		t.Fatalf("归档后哈希链应仍校验通过，实际 n=%d err=%v", n, err)
+	}
+	// 重复归档同一切点 → 0 条
+	if res2, err := s.ArchiveAudit(ctx, base-7500, filepath.Join(dir, "archive")); err != nil || res2.Archived != 0 {
+		t.Fatalf("重复归档应为 0 条，实际 %+v err=%v", res2, err)
+	}
+	// 触发器已恢复：DELETE 仍被拒
+	db, err := sql.Open("sqlite", filepath.Join(dir, "arch.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`DELETE FROM audit_log`); err == nil {
+		t.Fatal("归档后 DELETE 仍应被 append-only 触发器拒绝")
 	}
 }

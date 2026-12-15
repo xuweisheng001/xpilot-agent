@@ -46,7 +46,7 @@ func dynamicLookup(st *store.Store) auth.DynamicLookup {
 		}
 		return auth.Identity{
 			Role: auth.Role(rec.Role), Subject: rec.Subject, Scopes: scopes,
-			ExpiresAt: exp, Token: token,
+			ExpiresAt: exp, Token: token, TokenID: rec.ID,
 		}, true
 	}
 }
@@ -104,13 +104,15 @@ func tokenListHandler(st *store.Store) http.HandlerFunc {
 			return
 		}
 		type item struct {
-			ID        int64    `json:"id"`
-			Role      string   `json:"role"`
-			Subject   string   `json:"subject"`
-			Scopes    []string `json:"scopes"`
-			Revoked   bool     `json:"revoked"`
-			CreatedTS int64    `json:"created_ts"`
-			ExpiresTS int64    `json:"expires_ts"`
+			ID         int64    `json:"id"`
+			Role       string   `json:"role"`
+			Subject    string   `json:"subject"`
+			Scopes     []string `json:"scopes"`
+			Revoked    bool     `json:"revoked"`
+			CreatedTS  int64    `json:"created_ts"`
+			ExpiresTS  int64    `json:"expires_ts"`
+			UseCount   int64    `json:"use_count"`
+			LastUsedTS int64    `json:"last_used_ts"`
 		}
 		out := make([]item, 0, len(rows))
 		for _, t := range rows {
@@ -119,7 +121,8 @@ func tokenListHandler(st *store.Store) http.HandlerFunc {
 				sc = strings.Split(t.Scopes, "|")
 			}
 			out = append(out, item{ID: t.ID, Role: t.Role, Subject: t.Subject, Scopes: sc,
-				Revoked: t.Revoked, CreatedTS: t.CreatedTS, ExpiresTS: t.ExpiresTS})
+				Revoked: t.Revoked, CreatedTS: t.CreatedTS, ExpiresTS: t.ExpiresTS,
+				UseCount: t.UseCount, LastUsedTS: t.LastUsedTS})
 		}
 		writeJSON(w, out)
 	}

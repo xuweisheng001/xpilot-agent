@@ -335,6 +335,13 @@ func (s *Store) AddAudit(ctx context.Context, e AuditEntry) error {
 // VerifyAuditChain 沿哈希链校验全部审计记录。
 // 返回第一条对不上的记录的行号（从 1 开始）；全部正常返回 0。
 func (s *Store) VerifyAuditChain(ctx context.Context) (int, error) {
+	// 已归档过的部分：链从锚点（最后一条被归档记录的 hash）继续。
+	// 必须在打开 rows 之前查——SQLite 单连接，rows 未关时再发查询会死等。
+	var prev string
+	if err := s.queryRow(ctx, `SELECT last_hash FROM audit_archive_meta WHERE id=1`).Scan(&prev); err != nil && err != sql.ErrNoRows {
+		return 0, err
+	}
+
 	rows, err := s.query(ctx,
 		`SELECT actor,action,resource,result,COALESCE(meta,''),at_ts,COALESCE(prev_hash,''),COALESCE(hash,''),
 		        COALESCE(ip,''),COALESCE(ua,''),COALESCE(request_id,'')
@@ -344,10 +351,7 @@ func (s *Store) VerifyAuditChain(ctx context.Context) (int, error) {
 	}
 	defer rows.Close()
 
-	var (
-		prev string
-		n    int
-	)
+	var n int
 	for rows.Next() {
 		n++
 		var e AuditEntry
@@ -364,7 +368,6 @@ func (s *Store) VerifyAuditChain(ctx context.Context) (int, error) {
 	return 0, rows.Err()
 }
 
-// ListAudits 按时间倒序读出最近 limit 条审计记录。
 func (s *Store) ListAudits(ctx context.Context, limit int) ([]AuditEntry, error) {
 	if limit <= 0 {
 		limit = 100

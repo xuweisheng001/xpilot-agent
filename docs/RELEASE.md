@@ -55,6 +55,9 @@ API_TOKEN=xxx ./bin/api &
 | `MAX_INFLIGHT` | 0（关闭） | 并发舱壁；实测拐点 50（见 CAPACITY.md §6） |
 | `REQUEST_TIMEOUT_S` | 30 | 请求超时；deadline 会传给下游 |
 | `ACCESS_LOG_SAMPLE_RATE` | 1.0 | 访问日志抽样率（0~1）；指标始终全量 |
+| `VAULT_ADDR` | 空 | HashiCorp Vault 地址；非空时密钥优先从 Vault KV 读（`VAULT_TOKEN`、`VAULT_SECRET_PATH` 缺省 `secret/data/xtool`），读不到回退环境变量 |
+| `AUDIT_RETENTION_DAYS` | `180` | 审计保留天数；`POST /admin/audit/archive` 归档更早的记录到 JSONL 并从热表搬走 |
+| `AUDIT_ARCHIVE_DIR` | `audit-archive` | 审计归档文件目录 |
 | `DATA_ENCRYPTION_KEY` | 空（明文） | case_memory 字段级加密（hex/base64 32 字节）；未配备打 WARN |
 | `LOG_LEVEL` | `info` | `debug` / `info` / `warn` / `error`；访问日志按状态码分级（5xx=error, 4xx=warn） |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | 空 | 设置后 OTel span 走 OTLP gRPC 导出（host:port） |

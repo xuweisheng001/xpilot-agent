@@ -642,8 +642,18 @@ func TestTokenLifecycle(t *testing.T) {
 		t.Fatalf("响应不对: %s", body)
 	}
 
+	before := metrics.Default.Snapshot()["auth_requests_total{role=\"viewer\"}"]
 	if c, _ := do("GET", "/workorders/C1", created.Token, ""); c != 200 {
 		t.Fatalf("新 token 应可用，实际 %d", c)
+	}
+	// 使用统计：DB token 记 use_count，指标按角色计数
+	rec, ok, err := st.LookupToken(context.Background(), hashToken(created.Token))
+	if err != nil || !ok || rec.UseCount != 1 || rec.LastUsedTS == 0 {
+		t.Fatalf("使用后应记调用次数: %+v ok=%v err=%v", rec, ok, err)
+	}
+	after := metrics.Default.Snapshot()["auth_requests_total{role=\"viewer\"}"]
+	if after != before+1 {
+		t.Fatalf("auth_requests_total 应 +1: before=%v after=%v", before, after)
 	}
 
 	// 吊销后立刻 401

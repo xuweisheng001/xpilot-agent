@@ -90,6 +90,7 @@ func main() {
 	mux.HandleFunc("POST /admin/tokens", tokenCreateHandler(env.Store))
 	mux.HandleFunc("GET /admin/tokens", tokenListHandler(env.Store))
 	mux.HandleFunc("POST /admin/tokens/{id}/revoke", tokenRevokeHandler(env.Store))
+	mux.HandleFunc("POST /admin/audit/archive", auditArchiveHandler(env.Store))
 	auditOut = env.Store
 	mux.HandleFunc("POST /ask", askHandler(env.Store, env.Rules))
 	wf := withBreaker(c, intFromEnv("TEMPORAL_BREAKER_FAILURES"), time.Duration(intFromEnv("TEMPORAL_BREAKER_COOLDOWN_S"))*time.Second)
@@ -267,6 +268,13 @@ func withAuthFor(log *slog.Logger, envStore *store.Store, next http.Handler) htt
 			audit(r, ident.Actor(), "auth", r.URL.Path, "forbidden", "")
 			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
 			return
+		}
+		// 使用统计：DB token 记调用次数/最近使用时间；指标按角色计数
+		metrics.Default.Inc("auth_requests_total", map[string]string{"role": string(ident.Role)})
+		if envStore != nil && ident.TokenID > 0 {
+			if err := envStore.TouchToken(r.Context(), ident.TokenID); err != nil {
+				log.Error("token_touch_failed", "token_id", ident.TokenID, "err", err)
+			}
 		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), actorKey{}, ident)))
 	})

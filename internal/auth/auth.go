@@ -48,6 +48,7 @@ type Identity struct {
 	Scopes    []string // 空 = 不限
 	ExpiresAt time.Time
 	Token     string
+	TokenID   int64 // 运行时签发的 token 的 id（DB 记录）；env token 为 0
 }
 
 // Expired 判断是否过期（零值表示不过期）。
