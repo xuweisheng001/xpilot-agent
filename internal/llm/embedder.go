@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"xtool/agent-mvp/internal/secret"
 )
 
 // Embedder 调用 OpenAI 兼容的 /embeddings 端点。
@@ -33,9 +35,9 @@ func NewEmbedderFromEnv() *Embedder {
 	if model == "" {
 		model = "text-embedding-v3"
 	}
-	key := os.Getenv("EMBED_API_KEY")
+	key := secret.String("EMBED_API_KEY")
 	if key == "" {
-		key = os.Getenv("LLM_API_KEY")
+		key = secret.String("LLM_API_KEY")
 	}
 	if base == "" || model == "" {
 		return nil

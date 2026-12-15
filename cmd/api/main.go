@@ -29,6 +29,7 @@ import (
 	"xtool/agent-mvp/internal/model"
 	"xtool/agent-mvp/internal/router"
 	"xtool/agent-mvp/internal/rules"
+	"xtool/agent-mvp/internal/secret"
 	"xtool/agent-mvp/internal/store"
 	"xtool/agent-mvp/internal/tracing"
 	"xtool/agent-mvp/internal/workflow"
@@ -136,7 +137,8 @@ func main() {
 	defer stop()
 
 	go func() {
-		log.Info("api listening", "addr", addr, "auth", os.Getenv("API_TOKEN") != "")
+		authOn := secret.String("API_TOKEN") != "" || secret.String("API_TOKENS") != ""
+		log.Info("api listening", "addr", addr, "auth", authOn)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			log.Error("server exited", "err", err)
 			stop()
@@ -229,7 +231,7 @@ func healthzHandler(st *store.Store) http.HandlerFunc {
 // 配置 API_TOKENS="token:role,..."；兼容旧的 API_TOKEN（视为 admin）。
 // 没有配置任何 token 时放行（本地开发），但打 WARN。
 func withAuth(log *slog.Logger, next http.Handler) http.Handler {
-	pol := auth.FromEnv(os.Getenv)
+	pol := auth.FromEnv(func(k string) string { return secret.String(k) })
 	if !pol.Enabled() {
 		log.Warn("未设置 API_TOKEN / API_TOKENS：接口处于无鉴权状态，不要暴露到公网")
 		return next

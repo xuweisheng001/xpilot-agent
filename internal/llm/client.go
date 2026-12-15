@@ -16,6 +16,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"xtool/agent-mvp/internal/secret"
 )
 
 // 消息角色。
@@ -99,7 +101,7 @@ type Client struct {
 // NewClientFromEnv 从环境变量构造。缺少 key 时返回 nil，调用方据此进入离线模式。
 func NewClientFromEnv() *Client {
 	base := os.Getenv("LLM_BASE_URL")
-	key := os.Getenv("LLM_API_KEY")
+	key := secret.String("LLM_API_KEY")
 	model := os.Getenv("LLM_MODEL")
 	if base == "" || model == "" {
 		return nil

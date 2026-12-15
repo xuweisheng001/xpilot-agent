@@ -48,7 +48,7 @@ API_TOKEN=xxx ./bin/api &
 | `TEMPORAL_HOST` | `127.0.0.1:7233` | Temporal 地址 |
 | `API_ADDR` | `:8080` | API 监听地址 |
 | `API_TOKEN` | 空（**不鉴权**） | 单个 token，视为 admin（兼容旧配置） |
-| `API_TOKENS` | 空 | RBAC：`tok1:viewer,tok2:operator,tok3:admin`（见 `internal/auth`） |
+| `API_TOKENS` | 空 | RBAC + 行级权限：`token:role[:subject[:scopes[:expiry]]]`，逗号分隔。例：`a:viewer, b:operator:alice:SN-M1-0001\|SN-P2-0002:2099-01-01T00:00:00Z`；expiry 支持 RFC3339/Unix 秒 |
 | `RATE_LIMIT_RPS` | 0（关闭） | 每秒令牌数；多副本请配 `REDIS_ADDR` |
 | `RATE_LIMIT_BURST` | rps×2 | 令牌桶容量 |
 | `REDIS_ADDR` | 空 | 设置后限流走 Redis（多副本共享计数）；未设置用内存版 |
