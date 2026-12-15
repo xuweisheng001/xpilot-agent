@@ -2,6 +2,7 @@ package store_test
 
 import (
 	"context"
+	"database/sql"
 	"path/filepath"
 	"testing"
 
@@ -89,5 +90,50 @@ func TestContextCancelledStopsQuery(t *testing.T) {
 	}
 	if _, err := s.ListAudits(ctx, 10); err == nil {
 		t.Fatal("ListAudits 应尊重 ctx 取消")
+	}
+}
+
+// 审计不可篡改：append-only 触发器拒绝 UPDATE/DELETE；哈希链能发现被改过的记录。
+func TestAuditAppendOnlyAndChain(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "audit.db")
+	s, err := store.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	ctx := context.Background()
+
+	for i := 0; i < 3; i++ {
+		if err := s.AddAudit(ctx, store.AuditEntry{Actor: "a", Action: "act", Resource: "r", Result: "ok"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, err := s.VerifyAuditChain(ctx); err != nil || n != 0 {
+		t.Fatalf("哈希链应完整，实际 n=%d err=%v", n, err)
+	}
+
+	// 用独立连接直接改库：触发器必须拒绝
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`UPDATE audit_log SET result='tampered' WHERE id=1`); err == nil {
+		t.Fatal("UPDATE 应被 append-only 触发器拒绝")
+	}
+	if _, err := db.Exec(`DELETE FROM audit_log WHERE id=1`); err == nil {
+		t.Fatal("DELETE 应被 append-only 触发器拒绝")
+	}
+
+	// 绕过触发器（drop trigger）篡改一条 → 哈希链应发现第 2 行不对
+	if _, err := db.Exec(`DROP TRIGGER audit_log_no_update`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE audit_log SET result='tampered' WHERE id=2`); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.VerifyAuditChain(ctx); err != nil || n != 2 {
+		t.Fatalf("应检测到第 2 行被篡改，实际 n=%d err=%v", n, err)
 	}
 }

@@ -298,9 +298,11 @@ func audit(r *http.Request, actor, action, resource, result, meta string) {
 	if actor == "" {
 		actor = actorFrom(r)
 	}
-	_ = auditOut.AddAudit(r.Context(), store.AuditEntry{
+	if err := auditOut.AddAudit(r.Context(), store.AuditEntry{
 		Actor: actor, Action: action, Resource: resource, Result: result, Meta: meta,
-	})
+	}); err != nil {
+		slog.Error("audit_write_failed", "action", action, "err", err)
+	}
 }
 
 // askHandler 是意图分流的入口：能直达的直接回答（零 token），

@@ -22,6 +22,7 @@ type migration struct {
 var migrations = []migration{
 	{version: 1, sqlite: sqliteV1, pg: pgV1},
 	{version: 2, sqlite: sqliteV2, pg: pgV2},
+	{version: 3, sqlite: sqliteV3, pg: pgV3},
 }
 
 const sqliteV1 = `
@@ -173,6 +174,29 @@ CREATE TABLE IF NOT EXISTS audit_log (
   at_ts    BIGINT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(at_ts);
+`
+
+// v3：审计不可篡改——哈希链（prev_hash）+ append-only 触发器。
+// 审计是合规底线，普通表可以被 UPDATE/DELETE 就谈不上"可审计"。
+const sqliteV3 = `
+ALTER TABLE audit_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_log ADD COLUMN hash TEXT NOT NULL DEFAULT '';
+CREATE TRIGGER IF NOT EXISTS audit_log_no_update BEFORE UPDATE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS audit_log_no_delete BEFORE DELETE ON audit_log
+BEGIN SELECT RAISE(ABORT, 'audit_log is append-only'); END;
+`
+const pgV3 = `
+ALTER TABLE audit_log ADD COLUMN prev_hash TEXT NOT NULL DEFAULT '';
+ALTER TABLE audit_log ADD COLUMN hash TEXT NOT NULL DEFAULT '';
+CREATE OR REPLACE FUNCTION audit_log_immutable() RETURNS trigger AS $$
+BEGIN
+  RAISE EXCEPTION 'audit_log is append-only';
+END;
+$$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS audit_log_immutable_trg ON audit_log;
+CREATE TRIGGER audit_log_immutable_trg BEFORE UPDATE OR DELETE ON audit_log
+FOR EACH ROW EXECUTE FUNCTION audit_log_immutable();
 `
 
 // applyMigrations 按版本号补迁移，幂等。

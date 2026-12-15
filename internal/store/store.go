@@ -4,10 +4,14 @@ package store
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	_ "github.com/jackc/pgx/v5/stdlib"
@@ -288,15 +292,67 @@ type AuditEntry struct {
 	AtTS     int64
 }
 
-// AddAudit 写一条审计记录。
+// auditMu 串行化审计写入：哈希链要求"读上一条 hash → 算 → 写"是原子的。
+var auditMu sync.Mutex
+
+// auditHash 计算一条审计的哈希：prev || 各字段。任何字段被改都会让后续哈希对不上。
+func auditHash(prev string, e AuditEntry) string {
+	h := sha256.New()
+	h.Write([]byte(prev))
+	for _, f := range []string{e.Actor, e.Action, e.Resource, e.Result, e.Meta, strconv.FormatInt(e.AtTS, 10)} {
+		h.Write([]byte{0})
+		h.Write([]byte(f))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
+// AddAudit 写一条审计记录，并接到哈希链尾部。
 func (s *Store) AddAudit(ctx context.Context, e AuditEntry) error {
 	if e.AtTS == 0 {
 		e.AtTS = time.Now().Unix()
 	}
-	_, err := s.exec(ctx,
-		`INSERT INTO audit_log(actor,action,resource,result,meta,at_ts) VALUES(?,?,?,?,?,?)`,
-		e.Actor, e.Action, e.Resource, e.Result, e.Meta, e.AtTS)
+	auditMu.Lock()
+	defer auditMu.Unlock()
+
+	var prev string
+	err := s.queryRow(ctx, `SELECT COALESCE(hash,'') FROM audit_log ORDER BY id DESC LIMIT 1`).Scan(&prev)
+	if err != nil && err != sql.ErrNoRows {
+		return err
+	}
+	sum := auditHash(prev, e)
+	_, err = s.exec(ctx,
+		`INSERT INTO audit_log(actor,action,resource,result,meta,at_ts,prev_hash,hash) VALUES(?,?,?,?,?,?,?,?)`,
+		e.Actor, e.Action, e.Resource, e.Result, e.Meta, e.AtTS, prev, sum)
 	return err
+}
+
+// VerifyAuditChain 沿哈希链校验全部审计记录。
+// 返回第一条对不上的记录的行号（从 1 开始）；全部正常返回 0。
+func (s *Store) VerifyAuditChain(ctx context.Context) (int, error) {
+	rows, err := s.query(ctx,
+		`SELECT actor,action,resource,result,COALESCE(meta,''),at_ts,COALESCE(prev_hash,''),COALESCE(hash,'') FROM audit_log ORDER BY id`)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+
+	var (
+		prev string
+		n    int
+	)
+	for rows.Next() {
+		n++
+		var e AuditEntry
+		var p, h string
+		if err := rows.Scan(&e.Actor, &e.Action, &e.Resource, &e.Result, &e.Meta, &e.AtTS, &p, &h); err != nil {
+			return 0, err
+		}
+		if p != prev || h != auditHash(prev, e) {
+			return n, nil
+		}
+		prev = h
+	}
+	return 0, rows.Err()
 }
 
 // ListAudits 按时间倒序读出最近 limit 条审计记录。
