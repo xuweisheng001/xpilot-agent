@@ -46,6 +46,9 @@ test:
 vet:
 	go vet ./...
 
+vuln:
+	go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
 tidy:
 	go mod tidy
 

@@ -161,3 +161,28 @@ func TestBulkhead(t *testing.T) {
 
 	close(release)
 }
+
+func TestSecurityHeaders(t *testing.T) {
+	h := SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {}))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest("GET", "/x", nil))
+
+	for _, k := range []string{"X-Content-Type-Options", "X-Frame-Options", "Referrer-Policy", "Content-Security-Policy"} {
+		if rec.Header().Get(k) == "" {
+			t.Errorf("缺少安全头 %s", k)
+		}
+	}
+	if rec.Header().Get("Strict-Transport-Security") != "" {
+		t.Error("明文请求不应加 HSTS")
+	}
+
+	// 反代终止 TLS 时：X-Forwarded-Proto=https → 加 HSTS
+	req := httptest.NewRequest("GET", "/x", nil)
+	req.Header.Set("X-Forwarded-Proto", "https")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Header().Get("Strict-Transport-Security") == "" {
+		t.Error("X-Forwarded-Proto=https 时应加 HSTS")
+	}
+}

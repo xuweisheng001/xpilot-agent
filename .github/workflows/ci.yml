@@ -37,6 +37,11 @@ jobs:
       - name: build
         run: go build ./...
 
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@latest
+          govulncheck ./...
+
       - name: simulate smoke
         run: go run ./cmd/simulate | tail -20
 

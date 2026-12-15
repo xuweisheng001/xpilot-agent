@@ -118,6 +118,7 @@ func main() {
 	handler = httpmw.InstrumentWithSampling(m, log, sampleRate, handler)
 	// 最最外层：OTel server span（从 traceparent 提取上游上下文）
 	handler = tracing.Middleware(handler)
+	handler = httpmw.SecurityHeaders(handler)
 
 	addr := os.Getenv("API_ADDR")
 	if addr == "" {

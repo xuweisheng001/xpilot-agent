@@ -313,3 +313,24 @@ func Bulkhead(max int, next http.Handler) http.Handler {
 		}
 	})
 }
+
+// ---- 安全响应头 ----
+
+// SecurityHeaders 给所有响应加基础安全头。
+//
+// CSP 设成 default-src 'none'：这是个 JSON API，不需要加载任何资源。
+// HSTS 只在 TLS 下加（直连或 X-Forwarded-Proto=https），明文请求上加它无效且会误导。
+func SecurityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h := w.Header()
+		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("X-Frame-Options", "DENY")
+		h.Set("Referrer-Policy", "no-referrer")
+		h.Set("Content-Security-Policy", "default-src 'none'")
+		h.Set("Cache-Control", "no-store")
+		if r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https") {
+			h.Set("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
+		}
+		next.ServeHTTP(w, r)
+	})
+}
